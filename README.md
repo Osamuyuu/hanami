@@ -31,32 +31,35 @@ first blocked attempt.
 
 | | |
 |---|---|
-| Threshold | +6 … −80 dB, soft knee 6 dB; the threshold line in the graph can be dragged |
+| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged |
+| Knee | 0–24 dB (0 = hard knee), default 6 dB |
 | Ratio | 1.5:1, 2:1, 4:1, 8:1 |
 | Attack / Release | 0.1–100 ms / 1–500 ms |
-| Gain | −12 … +12 dB |
-| Auto Gain | slowly (about 2 s) matches the K-weighted output loudness to the input |
-| Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB |
-| Display | history of input level, output level and gain reduction; IN · GR · OUT meters; the harmonics being added |
+| Mix | dry / wet 0–100 % (parallel compression); the dry signal is delayed by the plug-in latency, so the two add up in phase |
+| Gain | −12 … +12 dB, applied after the mix |
+| Auto Gain | slowly (about 2 s) matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level |
+| Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out |
+| Display | history of input level, output level and gain reduction; IN · GR · OUT meters |
 | Themes | Sakura (white & pink, the default) or Dark, from the gear button; remembered per computer |
 
 ## How it works
 
-1. Linked peak detector (the louder channel sets the gain for both), soft-knee gain computer,
-   attack / release smoothing of the gain reduction in dB.
+1. Linked peak detector (the louder channel sets the gain for both), gain computer with a quadratic
+   knee of adjustable width, attack / release smoothing of the gain reduction in dB.
 2. The compressed signal, normalised by its peak envelope, goes through Chebyshev polynomials
    T2…T5 weighted 5 / 3 / 2 / 0.5 % × min(GR, 20 dB) / 12 dB, so a sine of any level gets exactly
    those harmonic amounts. The generated part is DC-blocked.
 3. All of it runs at 4x the sample rate (JUCE half-band FIR filters), so harmonics up to the 5th do not
    fold back. The filters' latency is a multiple of 1/4 sample; it is topped up to a whole sample with a
    plain delay at the oversampled rate (no allpass), so the output lines up with the input exactly.
-4. Auto Gain: K-weighted loudness of the output and of the (latency-aligned) input, 2 s averaging,
+4. Auto Gain: K-weighted loudness of the compressed signal and of the (latency-aligned) input, 2 s averaging,
    gated below −60 LUFS.
+5. Mix cross-fades the latency-aligned input and the (auto-gained) compressed signal; Gain comes last.
 
-`tests/check_hanami.py` measures the built plug-in in a host (`HanamiHost`): static curve, ratios, harmonic
-amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing, attack / release, gain,
-bypass, transparency and latency, auto gain, stereo link, silence and extreme settings, host block sizes,
-sample rates and the plug-in state. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus `auval`
+`tests/check_hanami.py` measures the built plug-in in a host (`HanamiHost`): static curve, knee widths 0 / 12 / 24 dB,
+ratios, harmonic amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing,
+attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %),
+stereo link, silence and extreme settings, host block sizes, sample rates and the plug-in state. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus `auval`
 and the UI interaction test (`HanamiUiShot`).
 
 ## Build

@@ -67,8 +67,6 @@ namespace
         p.meterLow = c (0xfff6b6c9);
         p.meterHigh = c (0xffd9466f);
         p.meterClip = c (0xffd23a5f);
-        p.harm = c (0xffe0709a);
-        p.harmMax = c (0xfff8e1e9);
         p.petal = c (0x26f08aad);
         p.petalCentre = c (0xffe8a3b8);
         p.readoutBg = c (0xf5ffffff);
@@ -114,8 +112,6 @@ namespace
         p.meterLow = c (0xff3fbf5f);
         p.meterHigh = c (0xffe0483e);
         p.meterClip = c (0xffe0483e);
-        p.harm = c (0xfff08fb0);
-        p.harmMax = c (0xff1b1f29);
         p.petal = c (0x14f08fb0);
         p.petalCentre = c (0xfff5b8cb);
         p.readoutBg = c (0xe0151924);

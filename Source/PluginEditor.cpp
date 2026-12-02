@@ -6,7 +6,6 @@ using namespace hanami;
 
 namespace
 {
-    juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
     float toDb (float gain) { return gain > 1.0e-6f ? 20.0f * std::log10 (gain) : -120.0f; }
 
     juce::Path makeGear (float cx, float cy, float outerR)
@@ -366,75 +365,13 @@ void MeterView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-void HarmonicsView::setGainReduction (float grDb)
-{
-    if (std::abs (grDb - gr) > 0.01f)
-    {
-        gr = grDb;
-        repaint();
-    }
-}
-
-void HarmonicsView::paint (juce::Graphics& g)
-{
-    const auto& p = pal();
-    const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-    panel (g, bounds);
-
-    auto r = bounds.reduced (12.0f, 8.0f);
-    auto title = r.removeFromTop (20.0f);
-    g.setFont (uiFont (14.0f, true));
-    g.setColour (p.text);
-    g.drawText ("Harmonics", title, juce::Justification::centredLeft);
-    g.setFont (uiFont (11.5f));
-    g.setColour (p.textDim);
-    g.drawText ("GR " + juce::String (gr, 1) + " dB", title, juce::Justification::centredRight);
-
-    auto caption = r.removeFromBottom (16.0f);
-    g.drawText (ko (u8"압축 12 dB 기준, 20 dB까지 늘어남"), caption, juce::Justification::centred);
-
-    auto names = r.removeFromBottom (18.0f);
-    auto values = r.removeFromTop (18.0f);
-    r.removeFromTop (2.0f);
-
-    const float s = harmonicScale (gr), sMax = harmonicScale (kHarmMaxGrDb);
-    const float h[] = { kH2, kH3, kH4, kH5 };
-    const char* labels[] = { "2nd", "3rd", "4th", "5th" };
-    const float colW = r.getWidth() / 4.0f;
-    auto yFor = [&r] (float pct)   // dB scale, -60 dB at the bottom, -18 dB at the top
-    {
-        const float db = 20.0f * std::log10 (juce::jmax (pct, 1.0e-6f));
-        return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 42.0f) * r.getHeight();
-    };
-    for (int k = 0; k < 4; ++k)
-    {
-        auto col = juce::Rectangle<float> (r.getX() + colW * (float) k, r.getY(), colW, r.getHeight());
-        auto bar = col.withSizeKeepingCentre (juce::jmin (26.0f, colW - 14.0f), col.getHeight());
-        g.setColour (p.harmMax);
-        g.fillRoundedRectangle (bar.withTop (yFor (sMax * h[k])), 4.0f);
-        const float now = s * h[k];
-        if (now > 0.0f)
-        {
-            g.setColour (p.harm);
-            g.fillRoundedRectangle (bar.withTop (yFor (now)), 4.0f);
-        }
-        g.setFont (uiFont (12.0f));
-        g.setColour (now > 0.0f ? p.accentText : p.textDim);
-        const float pct = now * 100.0f;
-        g.drawText (juce::String (pct, pct < 1.0f ? 2 : 1) + "%",
-                    juce::Rectangle<float> (col.getX(), values.getY(), colW, values.getHeight()), juce::Justification::centred);
-        g.setColour (p.textDim);
-        g.drawText (labels[k], juce::Rectangle<float> (col.getX(), names.getY(), colW, names.getHeight()),
-                    juce::Justification::centred);
-    }
-}
-
-//==============================================================================
 HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     : AudioProcessorEditor (p), proc (p),
       threshKnob (p.apvts, pid::thresh, "Threshold"),
+      kneeKnob (p.apvts, pid::knee, "Knee"),
       attackKnob (p.apvts, pid::attack, "Attack"),
       releaseKnob (p.apvts, pid::release, "Release"),
+      mixKnob (p.apvts, pid::mix, "Mix"),
       gainKnob (p.apvts, pid::gain, "Gain"),
       graph (p)
 {
@@ -443,7 +380,7 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     gearButton.onClick = [this] { showSettingsMenu(); };
     addAndMakeVisible (gearButton);
 
-    for (auto* k : { &threshKnob, &attackKnob, &releaseKnob, &gainKnob })
+    for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
         addAndMakeVisible (*k);
     gainKnob.getSlider().getProperties().set ("bipolar", true);
 
@@ -471,7 +408,6 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
 
     addAndMakeVisible (graph);
     addAndMakeVisible (meters);
-    addAndMakeVisible (harmonics);
 
     applyThemeColours();
     theme->addChangeListener (this);
@@ -530,7 +466,7 @@ void HanamiAudioProcessorEditor::applyTheme()
 
 void HanamiAudioProcessorEditor::applyThemeColours()
 {
-    for (auto* k : { &threshKnob, &attackKnob, &releaseKnob, &gainKnob })
+    for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
         k->applyThemeColours();
     autoGainValue.setColour (juce::Label::textColourId, autoGainButton.getToggleState() ? pal().accentText : pal().textDim);
 }
@@ -593,7 +529,6 @@ void HanamiAudioProcessorEditor::timerCallback()
         lastOut = juce::jmax (outDb[0], stereo ? outDb[1] : -120.0f);
         lastGr = gr;
         meters.setValues (inDb, outDb, gr, stereo, dt);
-        harmonics.setGainReduction (meters.getGr());
     }
     graph.push (lastIn, lastOut, lastGr);   // one point per tick keeps the history scrolling in real time
     syncRatioButtons();
@@ -661,13 +596,11 @@ void HanamiAudioProcessorEditor::resized()
     r.removeFromTop (14);
 
     auto bottom = r;
-    harmonics.setBounds (bottom.removeFromRight (juce::jlimit (210, 300, bottom.getWidth() / 4)));
-    bottom.removeFromRight (16);
     auto ratioCol = bottom.removeFromRight (164);
-    bottom.removeFromRight (12);
+    bottom.removeFromRight (16);
 
-    const int kw = bottom.getWidth() / 4;
-    for (auto* k : { &threshKnob, &attackKnob, &releaseKnob, &gainKnob })
+    const int kw = bottom.getWidth() / 6;
+    for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
         k->setBounds (bottom.removeFromLeft (kw));
 
     ratioLabel.setBounds (ratioCol.removeFromTop (22));

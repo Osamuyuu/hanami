@@ -127,7 +127,23 @@ int main (int argc, char* argv[])
     auto* hed = dynamic_cast<HanamiAudioProcessorEditor*> (ed.get());
     say ("interaction tests:");
     check1 ("Sakura when nothing is saved", hanami::currentTheme() == hanami::ThemeId::Sakura && drawnIn (*ed, hanami::ThemeId::Sakura));
-    check1 ("gain reduction reaches the harmonics view", hed->getHarmonics().getGainReduction() > 0.5f);
+    check1 ("gain reduction shows on the GR meter", hed->getMeters().getGr() > 0.5f);
+
+    // the Knee and Mix knobs drive their parameters
+    hed->getKneeKnob().getSlider().setValue (12.0, sendNotificationSync);
+    hed->getMixKnob().getSlider().setValue (40.0, sendNotificationSync);
+    settle();
+    check ("Knee knob -> parameter", get ("knee"), 12.0f, 0.05f);
+    check ("Mix knob -> parameter", get ("mix"), 40.0f, 0.05f);
+    hed->getKneeKnob().getSlider().setValue (6.0, sendNotificationSync);
+    hed->getMixKnob().getSlider().setValue (100.0, sendNotificationSync);
+    settle();
+    {
+        int knobs = 0;
+        for (auto* ch : ed->getChildren())
+            knobs += dynamic_cast<HanamiKnob*> (ch) != nullptr ? 1 : 0;
+        check ("six knobs (Threshold, Knee, Attack, Release, Mix, Gain)", (float) knobs, 6.0f, 0.0f);
+    }
 
     // ratio buttons
     for (int i : { 0, 3, 1, 2 })
@@ -212,7 +228,7 @@ int main (int argc, char* argv[])
         for (int i = 0; i < n; ++i)
             for (int c = 0; c < 2; ++c)
                 tone.setSample (c, i, 0.25f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * i / sr));
-        std::vector<float> inSeen, grSeen, harmSeen, graphSeen;
+        std::vector<float> inSeen, grSeen, graphSeen;
         AudioBuffer<float> buf (2, block);
         MidiBuffer midi;
         const int burstMs = (int) (4.0 * block * 1000.0 / sr);
@@ -232,7 +248,6 @@ int main (int argc, char* argv[])
                 {
                     inSeen.push_back (hed->getMeters().testIn (0));
                     grSeen.push_back (hed->getMeters().testGr());
-                    harmSeen.push_back (hed->getHarmonics().getGainReduction());
                     graphSeen.push_back (hed->getGraph().testLatestIn());
                 }
             }
@@ -240,10 +255,9 @@ int main (int argc, char* argv[])
         }
         auto range = [] (const std::vector<float>& v) { return *std::max_element (v.begin(), v.end()) - *std::min_element (v.begin(), v.end()); };
         auto span = [] (const std::vector<float>& v) { return String (*std::min_element (v.begin(), v.end()), 2) + " .. " + String (*std::max_element (v.begin(), v.end()), 2); };
-        say ("    IN " + span (inSeen) + " | GR " + span (grSeen) + " | harmonics GR " + span (harmSeen) + " | graph IN " + span (graphSeen));
+        say ("    IN " + span (inSeen) + " | GR " + span (grSeen) + " | graph IN " + span (graphSeen));
         check ("bursty host: IN meter holds still (range dB)", range (inSeen), 0.0f, 0.2f);
         check ("bursty host: GR meter holds still (range dB)", range (grSeen), 0.0f, 0.2f);
-        check ("bursty host: harmonics view holds still (range dB of GR)", range (harmSeen), 0.0f, 0.2f);
         check ("bursty host: graph has no drop-outs (range dB)", range (graphSeen), 0.0f, 0.2f);
         setP ("thresh", -30.0f);
     }
@@ -294,12 +308,14 @@ int main (int argc, char* argv[])
         setP ("attack", 0.3f);
         setP ("release", 333.0f);
         setP ("gain", -4.5f);
+        setP ("knee", 13.7f);
+        setP ("mix", 63.0f);
         MemoryBlock mb;
         proc->getStateInformation (mb);
         auto proc2 = std::make_unique<HanamiAudioProcessor>();
         proc2->setStateInformation (mb.getData(), (int) mb.getSize());
         int mism = 0;
-        for (auto* id : { "thresh", "ratio", "attack", "release", "gain", "autogain", "bypass" })
+        for (auto* id : { "thresh", "ratio", "attack", "release", "gain", "autogain", "bypass", "knee", "mix" })
         {
             auto* a = proc->apvts.getParameter (id);
             auto* b = proc2->apvts.getParameter (id);
@@ -307,6 +323,29 @@ int main (int argc, char* argv[])
                 ++mism;
         }
         check ("state round trip mismatches", (float) mism, 0.0f, 0.0f);
+
+        // a 1.0 state (no Knee, no Mix) loads them at their defaults, whatever the instance had before
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        int removed = 0;
+        if (xml != nullptr)
+            if (auto* st = xml->getChildByName (proc->apvts.state.getType()))
+                for (auto* id : { "knee", "mix" })
+                    for (auto* e = st->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                        if (e->getStringAttribute ("id") == id)
+                        {
+                            st->removeChildElement (e, true);
+                            ++removed;
+                            break;
+                        }
+        check ("1.0 state built (Knee and Mix removed)", (float) removed, 2.0f, 0.0f);
+        MemoryBlock old;
+        if (xml != nullptr)
+            AudioProcessor::copyXmlToBinary (*xml, old);
+        proc2->setStateInformation (old.getData(), (int) old.getSize());   // proc2 still has Knee 13.7, Mix 63
+        auto get2 = [&] (const char* id) { auto* p = proc2->apvts.getParameter (id); return p->convertFrom0to1 (p->getValue()); };
+        check ("1.0 state: Knee back to 6 dB", get2 ("knee"), 6.0f, 1.0e-4f);
+        check ("1.0 state: Mix back to 100 %", get2 ("mix"), 100.0f, 1.0e-4f);
+        check ("1.0 state: the other settings load", get2 ("thresh"), -27.5f, 1.0e-3f);
     }
 
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");

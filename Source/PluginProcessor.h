@@ -76,7 +76,7 @@ private:
 
     juce::AudioBuffer<float> dryRing, dryNow;   // the input delayed by the oversampling latency
     int dryPos = 0;
-    juce::SmoothedValue<float> sGain, sBypass, sAuto;
+    juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix;
 
     // auto gain: slow K-weighted loudness match of the output to the dry input (same as Tamer)
     Biquad shelfD[2], hpD[2], shelfW[2], hpW[2];
@@ -91,6 +91,8 @@ private:
     std::atomic<float>* rawGain = nullptr;
     std::atomic<float>* rawAuto = nullptr;
     std::atomic<float>* rawBypass = nullptr;
+    std::atomic<float>* rawKnee = nullptr;
+    std::atomic<float>* rawMix = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HanamiAudioProcessor)
 };

@@ -14,6 +14,8 @@ namespace pid
     inline const juce::String gain     { "gain" };
     inline const juce::String autogain { "autogain" };
     inline const juce::String bypass   { "bypass" };
+    inline const juce::String knee     { "knee" };     // added in 1.1
+    inline const juce::String mix      { "mix" };      // added in 1.1
 }
 
 /** Ratio buttons: 1.5:1, 2:1, 4:1, 8:1 (parameter index 0..3). */

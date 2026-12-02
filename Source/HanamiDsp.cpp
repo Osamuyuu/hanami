@@ -23,11 +23,12 @@ void Compressor::reset() noexcept
     }
 }
 
-void Compressor::setParams (float t, float r, float att, float rel) noexcept
+void Compressor::setParams (float t, float r, float k, float att, float rel) noexcept
 {
     const bool coef = att != attackMs || rel != releaseMs;
     thresh = t;
     ratio = juce::jmax (1.0f, r);
+    knee = juce::jmax (0.0f, k);
     attackMs = att;
     releaseMs = rel;
     if (coef)
@@ -53,7 +54,7 @@ float Compressor::process (float* const* ch, int numChannels, int numSamples) no
         for (int c = 0; c < n; ++c)
             peak = std::max (peak, std::abs (ch[c][i]));
         const float level = 20.0f * std::log10 (std::max (peak, 1.0e-9f));
-        const float target = std::max (0.0f, level - staticOutputDb (level, thresh, ratio));
+        const float target = std::max (0.0f, level - staticOutputDb (level, thresh, ratio, knee));
         gr = target > gr ? aA * gr + (1.0f - aA) * target
                          : aR * gr + (1.0f - aR) * target;
         if (gr < 1.0e-12f)

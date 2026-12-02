@@ -21,7 +21,6 @@ struct Palette
     juce::Colour inTop, inBottom;           // input level fill (gradient)
     juce::Colour outLine;                   // output level line
     juce::Colour meterWell, meterLow, meterHigh, meterClip;
-    juce::Colour harm, harmMax;             // harmonic bars: now / possible at 20 dB
     juce::Colour petal, petalCentre;        // decoration and the title flower
     juce::Colour readoutBg, readoutLine;
 };

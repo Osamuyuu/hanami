@@ -87,18 +87,6 @@ private:
     bool stereo = true;
 };
 
-/** The harmonics being added right now (they follow the gain reduction). */
-class HarmonicsView : public juce::Component
-{
-public:
-    void setGainReduction (float grDb);
-    void paint (juce::Graphics&) override;
-    float getGainReduction() const noexcept { return gr; }
-
-private:
-    float gr = 0.0f;
-};
-
 class HanamiAudioProcessorEditor : public juce::AudioProcessorEditor,
                                    private juce::Timer,
                                    private juce::ChangeListener
@@ -117,7 +105,8 @@ public:
 
     // test hooks
     GraphView& getGraph() noexcept { return graph; }
-    HarmonicsView& getHarmonics() noexcept { return harmonics; }
+    HanamiKnob& getKneeKnob() noexcept { return kneeKnob; }
+    HanamiKnob& getMixKnob() noexcept { return mixKnob; }
     MeterView& getMeters() noexcept { return meters; }
     juce::TextButton& getRatioButton (int i) noexcept { return ratioButtons[i]; }
     juce::TextButton& getAutoGainButton() noexcept { return autoGainButton; }
@@ -136,7 +125,7 @@ private:
     hanami::HanamiLookAndFeel lnf;
 
     GearButton gearButton;
-    HanamiKnob threshKnob, attackKnob, releaseKnob, gainKnob;
+    HanamiKnob threshKnob, kneeKnob, attackKnob, releaseKnob, mixKnob, gainKnob;
     juce::TextButton ratioButtons[hanami::kNumRatios];
     juce::Label ratioLabel;
     juce::TextButton autoGainButton { "Auto Gain" };
@@ -145,7 +134,6 @@ private:
 
     GraphView graph;
     MeterView meters;
-    HarmonicsView harmonics;
     juce::Rectangle<int> headerArea;
     double lastUpdateMs = 0.0, lastFreshMs = 0.0;
     juce::uint32 lastBlocks = 0;

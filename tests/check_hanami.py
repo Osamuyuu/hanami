@@ -15,18 +15,19 @@ from scipy.signal import lfilter
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(WORK, exist_ok=True)
 
-KNEE = 6.0
 HARM = np.array([0.05, 0.03, 0.02, 0.005])          # 2nd..5th at 12 dB of gain reduction
 fails = 0
 
 
-def static_out(L, T, R):
+def static_out(L, T, R, knee=6.0):
     over = L - T
-    if 2 * over < -KNEE:
+    if knee < 0.01:
+        return T + over / R if over > 0 else L
+    if 2 * over < -knee:
         return L
-    if 2 * abs(over) <= KNEE:
-        t = over + KNEE / 2
-        return L + (1 / R - 1) * t * t / (2 * KNEE)
+    if 2 * abs(over) <= knee:
+        t = over + knee / 2
+        return L + (1 / R - 1) * t * t / (2 * knee)
     return T + over / R
 
 
@@ -63,6 +64,10 @@ def norm(name, value):
         return f"@{_skewed(v, 1.0, 500.0, 80.0):.10f}"
     if name == "Gain":
         return f"@{(v + 12.0) / 24.0:.10f}"
+    if name == "Knee":
+        return f"@{v / 24.0:.10f}"
+    if name == "Mix":
+        return f"@{v / 100.0:.10f}"
     raise ValueError(name)
 
 
@@ -98,9 +103,9 @@ def db(v):
     return 20 * math.log10(max(v, 1e-30))
 
 
-COMMON = {"Attack": "10", "Release": "500", "Gain": "0", "Auto Gain": "@0", "Bypass": "@0"}
+COMMON = {"Attack": "10", "Release": "500", "Gain": "0", "Knee": "6", "Mix": "100", "Auto Gain": "@0", "Bypass": "@0"}
 
-# ---------------------------------------------------------------- 1) static curve (4:1, threshold -20, soft knee 6 dB)
+# ---------------------------------------------------------------- 1) static curve (4:1, threshold -20, knee 6 dB = default)
 print("1) static curve, 4:1, threshold -20 dB")
 fs = 44100
 worst = 0.0
@@ -114,6 +119,19 @@ for L in (-40, -26, -23, -20, -17, -14, -10, -5, 0):
     worst = max(worst, abs(got - want))
     print(f"   in {L:6.1f} dBFS  gain {got:7.2f} dB  (curve {want:7.2f})")
 check("static curve within 0.15 dB of threshold/ratio/knee", worst < 0.15, f"worst {worst:.3f} dB")
+
+print("1b) knee 0 (hard), 12 and 24 dB, 4:1, threshold -20 dB")
+worst = 0.0
+for knee in (0.0, 12.0, 24.0):
+    for L in (-28, -24, -21, -20, -19, -16, -12):
+        A = 10 ** (L / 20)
+        x, y, lat, _ = run(f"knee_{int(knee)}_{-L}", sine(fs, 1000, 2.0, A * 0.999999), fs,
+                           dict(COMMON, Threshold="-20", Ratio="4:1", Attack="0.1", Knee=f"{knee}"))
+        got = db(bin_amp(y[-fs:, 0], fs, 1000)) - db(A)
+        want = static_out(L, -20, 4, knee) - L
+        worst = max(worst, abs(got - want))
+    print(f"   knee {knee:4.1f} dB: worst deviation so far {worst:.3f} dB")
+check("knee 0 / 12 / 24 dB follow the curve within 0.15 dB", worst < 0.15, f"worst {worst:.3f} dB")
 
 # ---------------------------------------------------------------- 2) ratio buttons
 print("2) ratios, 20 dB over the threshold")
@@ -221,6 +239,17 @@ rel_db = db(np.sqrt(np.mean(d ** 2)) / np.sqrt(np.mean(x[:, 0] ** 2)))
 check("no compression: the output lines up with the input at the reported latency", best == lat, f"best match {best}, reported {lat}")
 check("no compression: output = input delayed (noise up to 16 kHz)", rel_db < -60.0, f"difference {rel_db:.1f} dB")
 
+# dry / wet mix: the dry part is the input delayed by the latency, so the two add up in phase
+x, y, lat, _ = run("mix0", noise, fs, dict(COMMON, Threshold="-60", Ratio="8:1", Gain="0", Mix="0"))
+err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
+check("Mix 0 % = the input delayed (compressor out of the signal)", err < 1e-6, f"max error {err:.1e}")
+L = -10
+x, y, lat, _ = run("mix50", sine(fs, 1000, 2.0, 10 ** (L / 20)), fs, dict(COMMON, Threshold="-30", Ratio="4:1", Attack="0.1", Mix="50"))
+g = 10 ** ((static_out(L, -30, 4) - L) / 20)
+want = db(0.5 * 10 ** (L / 20) * (1 + g)) - L
+got = db(bin_amp(y[-fs:, 0], fs, 1000)) - L
+check("Mix 50 %: (dry + compressed) / 2, in phase", abs(got - want) < 0.05, f"{got:.3f} dB, expected {want:.3f} dB")
+
 # ---------------------------------------------------------------- 7) auto gain
 print("7) auto gain")
 
@@ -237,15 +266,16 @@ def kweight(sig, fs_):
 t = np.arange(fs * 14) / fs
 ph = 2 * np.pi * np.cumsum(220 + 40 * np.sin(2 * np.pi * 0.3 * t)) / fs
 voice = sum(np.sin(k * ph) / k for k in range(1, 15)) * (0.5 - 0.5 * np.cos(2 * np.pi * np.mod(t, 0.5) / 0.5)) * 0.35
-for on in (0, 1):
-    x, y, lat, _ = run(f"autogain_{on}", voice, fs, dict(COMMON, Threshold="-30", Ratio="4:1", Attack="5", Release="120",
-                                                          **{"Auto Gain": f"@{on}"}))
+for on, mix in ((0, 100), (1, 100), (1, 50)):
+    x, y, lat, _ = run(f"autogain_{on}_{mix}", voice, fs, dict(COMMON, Threshold="-30", Ratio="4:1", Attack="5", Release="120",
+                                                                Mix=f"{mix}", **{"Auto Gain": f"@{on}"}))
     seg = slice(fs * 8, fs * 14)
     lin = 10 * np.log10(np.mean(kweight(x[:, 0], fs)[seg.start - lat:seg.stop - lat] ** 2))
     lout = 10 * np.log10(np.mean(kweight(y[:, 0], fs)[seg] ** 2))
-    print(f"   Auto Gain {'on ' if on else 'off'}: output {lout - lin:+.2f} dB against the input (K-weighted)")
+    print(f"   Auto Gain {'on ' if on else 'off'}, Mix {mix:3d} %: output {lout - lin:+.2f} dB against the input (K-weighted)")
     if on:
-        check("Auto Gain brings the output back to the input loudness (within 1 dB)", abs(lout - lin) < 1.0)
+        check(f"Auto Gain brings the output back to the input loudness (within 1 dB), Mix {mix} %", abs(lout - lin) < 1.0,
+              f"{lout - lin:+.2f} dB")
     else:
         check("the setting compresses (output quieter without Auto Gain)", lout - lin < -3.0)
 
@@ -275,7 +305,8 @@ for rate in (48000, 96000):
     got = -(db(bin_amp(y[-rate:, 0], rate, 1000)) - (-10))
     check(f"{rate // 1000} kHz: 10 dB over at 4:1 -> 7.5 dB", abs(got - 7.5) < 0.15, f"{got:.2f} dB, latency {lat} samples")
 
-x, y, lat, out = run("state", voice[:fs], fs, dict(COMMON, Threshold="-27.5", Ratio="1.5:1", Attack="0.3", Release="333", Gain="-4.5"),
+x, y, lat, out = run("state", voice[:fs], fs, dict(COMMON, Threshold="-27.5", Ratio="1.5:1", Attack="0.3", Release="333", Gain="-4.5",
+                                                  Knee="13.7", Mix="63"),
                      extra=["--state"])
 line = next(l for l in out.splitlines() if l.startswith("state round trip"))
 check("plug-in state round trip", " 0 mismatches" in line, line)

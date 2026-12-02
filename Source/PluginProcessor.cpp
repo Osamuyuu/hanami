@@ -31,6 +31,8 @@ HanamiAudioProcessor::HanamiAudioProcessor()
     rawGain    = apvts.getRawParameterValue (pid::gain);
     rawAuto    = apvts.getRawParameterValue (pid::autogain);
     rawBypass  = apvts.getRawParameterValue (pid::bypass);
+    rawKnee    = apvts.getRawParameterValue (pid::knee);
+    rawMix     = apvts.getRawParameterValue (pid::mix);
 }
 
 bool HanamiAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -62,7 +64,7 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     setLatencySamples (latency);
 
     comp.prepare (sampleRate * (double) (1 << kOversamplingFactorLog2), numCh);
-    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())),
+    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
                     rawAttack->load(), rawRelease->load());
 
     dryRing.setSize (numCh, juce::jmax (1, latency));
@@ -74,9 +76,11 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     sGain.reset (sampleRate, 0.02);
     sBypass.reset (sampleRate, 0.02);
     sAuto.reset (sampleRate, 0.05);
+    sMix.reset (sampleRate, 0.02);
     sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
     sBypass.setCurrentAndTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
     sAuto.setCurrentAndTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
+    sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
 
     // K-weighting: RBJ high shelf +4 dB @ 1.5 kHz (Q 0.7071) and high pass 38 Hz (Q 0.5)
     Biquad shelf, hp;
@@ -153,8 +157,9 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     if (n <= 0 || nCh <= 0 || oversampling == nullptr)
         return;
 
-    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())),
+    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
                     rawAttack->load(), rawRelease->load());
+    sMix.setTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
     sGain.setTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
     sBypass.setTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
     sAuto.setTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
@@ -172,7 +177,7 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
 
 void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start, int n, int nCh) noexcept
 {
-    // 1) the dry input, delayed by the oversampling latency (bypass and the auto-gain reference)
+    // 1) the dry input, delayed by the oversampling latency (bypass, the dry part of Mix, the auto-gain reference)
     const int ringLen = dryRing.getNumSamples();
     for (int c = 0; c < nCh; ++c)
     {
@@ -225,12 +230,13 @@ void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int s
     }
     oversampling->processSamplesDown (block);
 
-    // 3) auto gain, output gain, bypass (the dry path is latency-compensated)
+    // 3) auto gain on the compressed signal, dry/wet mix, output gain, bypass (the dry path is latency-compensated)
     for (int i = 0; i < n; ++i)
     {
         const float gain = sGain.getNextValue();
         const float byp = sBypass.getNextValue();
         const float autoBlend = sAuto.getNextValue();
+        const float mix = sMix.getNextValue();
 
         for (int c = 0; c < nCh; ++c)
         {
@@ -251,7 +257,7 @@ void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int s
         {
             float* out = buffer.getWritePointer (c, start);
             const float d = dryNow.getSample (c, i);
-            float o = out[i] * ag * gain;
+            float o = (d * (1.0f - mix) + out[i] * ag * mix) * gain;
             o += (d - o) * byp;
             out[i] = o;
         }
@@ -285,7 +291,21 @@ void HanamiAudioProcessor::setStateInformation (const void* data, int sizeInByte
     if (xml == nullptr || ! xml->hasTagName ("HanamiState"))
         return;
     if (auto* st = xml->getChildByName (apvts.state.getType()))
-        apvts.replaceState (juce::ValueTree::fromXml (*st));
+    {
+        // a state saved before a parameter existed (Knee and Mix came in 1.1) sets it to its default;
+        // JUCE would otherwise leave whatever value the instance had before
+        auto tree = juce::ValueTree::fromXml (*st);
+        for (auto* p : getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+                if (! tree.getChildWithProperty ("id", rp->paramID).isValid())
+                {
+                    juce::ValueTree v ("PARAM");
+                    v.setProperty ("id", rp->paramID, nullptr);
+                    v.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
+                    tree.appendChild (v, nullptr);
+                }
+        apvts.replaceState (tree);
+    }
     uiWidth = xml->getIntAttribute ("uiW", uiWidth);
     uiHeight = xml->getIntAttribute ("uiH", uiHeight);
 }
