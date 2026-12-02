@@ -1,0 +1,296 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using namespace hanami;
+
+namespace
+{
+    constexpr int kAgBlock = 256;
+    constexpr double kAgTauS = 2.0;
+    constexpr double kAgGateLufs = -60.0;
+    constexpr double kAgMaxDb = 24.0;
+    constexpr double kPi = 3.14159265358979323846;
+
+    void storeMax (std::atomic<float>& slot, float v) noexcept
+    {
+        float cur = slot.load();
+        while (v > cur && ! slot.compare_exchange_weak (cur, v)) {}
+    }
+}
+
+HanamiAudioProcessor::HanamiAudioProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, &undoManager, "HANAMI", createParameterLayout())
+{
+    rawThresh  = apvts.getRawParameterValue (pid::thresh);
+    rawRatio   = apvts.getRawParameterValue (pid::ratio);
+    rawAttack  = apvts.getRawParameterValue (pid::attack);
+    rawRelease = apvts.getRawParameterValue (pid::release);
+    rawGain    = apvts.getRawParameterValue (pid::gain);
+    rawAuto    = apvts.getRawParameterValue (pid::autogain);
+    rawBypass  = apvts.getRawParameterValue (pid::bypass);
+}
+
+bool HanamiAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto in = layouts.getMainInputChannelSet();
+    const auto out = layouts.getMainOutputChannelSet();
+    return in == out && (out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo());
+}
+
+void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    sr = sampleRate;
+    numCh = juce::jlimit (1, 2, getTotalNumOutputChannels());
+    maxBlock = juce::jmax (64, samplesPerBlock);
+
+    oversampling = std::make_unique<juce::dsp::Oversampling<float>> (
+        (size_t) numCh, (size_t) kOversamplingFactorLog2,
+        juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, false);
+    oversampling->initProcessing ((size_t) maxBlock);
+    {
+        const int factor = 1 << kOversamplingFactorLog2;
+        const double filters = (double) oversampling->getLatencyInSamples();          // e.g. 60.75
+        osDelayLen = juce::roundToInt ((std::ceil (filters - 1.0e-6) - filters) * factor);   // 0..factor-1
+        latency = juce::roundToInt (filters + (double) osDelayLen / factor);
+        osDelay.setSize (numCh, juce::jmax (1, osDelayLen));
+        osDelay.clear();
+        osDelayPos = 0;
+    }
+    setLatencySamples (latency);
+
+    comp.prepare (sampleRate * (double) (1 << kOversamplingFactorLog2), numCh);
+    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())),
+                    rawAttack->load(), rawRelease->load());
+
+    dryRing.setSize (numCh, juce::jmax (1, latency));
+    dryRing.clear();
+    dryNow.setSize (numCh, maxBlock);
+    dryNow.clear();
+    dryPos = 0;
+
+    sGain.reset (sampleRate, 0.02);
+    sBypass.reset (sampleRate, 0.02);
+    sAuto.reset (sampleRate, 0.05);
+    sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
+    sBypass.setCurrentAndTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
+    sAuto.setCurrentAndTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
+
+    // K-weighting: RBJ high shelf +4 dB @ 1.5 kHz (Q 0.7071) and high pass 38 Hz (Q 0.5)
+    Biquad shelf, hp;
+    {
+        const double A = std::pow (10.0, 4.0 / 40.0), w0 = 2.0 * kPi * 1500.0 / sampleRate;
+        const double alpha = std::sin (w0) / (2.0 * (1.0 / std::sqrt (2.0))), cw = std::cos (w0), sA = std::sqrt (A);
+        const double a0 = (A + 1) - (A - 1) * cw + 2 * sA * alpha;
+        shelf.b0 = A * ((A + 1) + (A - 1) * cw + 2 * sA * alpha) / a0;
+        shelf.b1 = -2 * A * ((A - 1) + (A + 1) * cw) / a0;
+        shelf.b2 = A * ((A + 1) + (A - 1) * cw - 2 * sA * alpha) / a0;
+        shelf.a1 = 2 * ((A - 1) - (A + 1) * cw) / a0;
+        shelf.a2 = ((A + 1) - (A - 1) * cw - 2 * sA * alpha) / a0;
+    }
+    {
+        const double w0 = 2.0 * kPi * 38.0 / sampleRate, alpha = std::sin (w0) / (2.0 * 0.5), cw = std::cos (w0);
+        const double a0 = 1 + alpha;
+        hp.b0 = (1 + cw) / 2 / a0;
+        hp.b1 = -(1 + cw) / a0;
+        hp.b2 = (1 + cw) / 2 / a0;
+        hp.a1 = -2 * cw / a0;
+        hp.a2 = (1 - alpha) / a0;
+    }
+    for (int c = 0; c < 2; ++c)
+    {
+        shelfD[c] = shelfW[c] = shelf;
+        hpD[c] = hpW[c] = hp;
+    }
+    agA = 1.0 - std::exp (-(double) kAgBlock / (sampleRate * kAgTauS));
+    resetAutoGain();
+}
+
+void HanamiAudioProcessor::resetAutoGain() noexcept
+{
+    for (int c = 0; c < 2; ++c)
+    {
+        shelfD[c].reset();
+        hpD[c].reset();
+        shelfW[c].reset();
+        hpW[c].reset();
+    }
+    accD = accW = pD = pW = 0.0;
+    agGain = 1.0;
+    agStep = agTgtDb = 0.0;
+    agCount = 0;
+    agValid = false;
+    autoGainDb.store (0.0f);
+}
+
+void HanamiAudioProcessor::updateAutoGain() noexcept
+{
+    const double msD = accD / kAgBlock, msW = accW / kAgBlock;
+    accD = accW = 0.0;
+    agCount = 0;
+    if (-0.691 + 10.0 * std::log10 (msD + 1e-30) > kAgGateLufs)   // ignore silence / room tone
+    {
+        pD += agA * (msD - pD);
+        pW += agA * (msW - pW);
+        agValid = true;
+    }
+    if (agValid && pW > 0.0)
+        agTgtDb = juce::jlimit (0.0, kAgMaxDb, 10.0 * std::log10 (pD / pW));
+    agStep = (std::pow (10.0, agTgtDb / 20.0) - agGain) / kAgBlock;
+    autoGainDb.store ((float) (20.0 * std::log10 (agGain)));
+}
+
+void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int n = buffer.getNumSamples();
+    for (int c = getTotalNumInputChannels(); c < getTotalNumOutputChannels(); ++c)
+        buffer.clear (c, 0, n);
+    const int nCh = juce::jmin (numCh, buffer.getNumChannels());
+    if (n <= 0 || nCh <= 0 || oversampling == nullptr)
+        return;
+
+    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())),
+                    rawAttack->load(), rawRelease->load());
+    sGain.setTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
+    sBypass.setTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
+    sAuto.setTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
+
+    for (int c = 0; c < nCh; ++c)
+        storeMax (inPeak[c], buffer.getMagnitude (c, 0, n));
+
+    for (int start = 0; start < n; start += maxBlock)
+        processChunk (buffer, start, juce::jmin (maxBlock, n - start), nCh);
+
+    for (int c = 0; c < nCh; ++c)
+        storeMax (outPeak[c], buffer.getMagnitude (c, 0, n));
+    blockCount.fetch_add (1);
+}
+
+void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start, int n, int nCh) noexcept
+{
+    // 1) the dry input, delayed by the oversampling latency (bypass and the auto-gain reference)
+    const int ringLen = dryRing.getNumSamples();
+    for (int c = 0; c < nCh; ++c)
+    {
+        const float* x = buffer.getReadPointer (c, start);
+        float* ring = dryRing.getWritePointer (c);
+        float* d = dryNow.getWritePointer (c);
+        int pos = dryPos;
+        for (int i = 0; i < n; ++i)
+        {
+            if (latency > 0)
+            {
+                d[i] = ring[pos];
+                ring[pos] = x[i];
+                if (++pos == ringLen)
+                    pos = 0;
+            }
+            else
+            {
+                d[i] = x[i];
+            }
+        }
+    }
+    if (latency > 0)
+        dryPos = (dryPos + n) % ringLen;
+
+    // 2) compressor + harmonics at 4x the sample rate, in place
+    juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) nCh, (size_t) start, (size_t) n);
+    auto up = oversampling->processSamplesUp (juce::dsp::AudioBlock<const float> (block));
+    float* chans[kMaxChannels] = { up.getChannelPointer (0), nCh > 1 ? up.getChannelPointer (1) : nullptr };
+    const int nUp = (int) up.getNumSamples();
+    storeMax (grPeak, comp.process (chans, nCh, nUp));
+    if (osDelayLen > 0)
+    {
+        int pos = osDelayPos;
+        for (int c = 0; c < nCh; ++c)
+        {
+            float* s = chans[c];
+            float* ring = osDelay.getWritePointer (c);
+            pos = osDelayPos;
+            for (int i = 0; i < nUp; ++i)
+            {
+                const float v = ring[pos];
+                ring[pos] = s[i];
+                s[i] = v;
+                if (++pos == osDelayLen)
+                    pos = 0;
+            }
+        }
+        osDelayPos = pos;
+    }
+    oversampling->processSamplesDown (block);
+
+    // 3) auto gain, output gain, bypass (the dry path is latency-compensated)
+    for (int i = 0; i < n; ++i)
+    {
+        const float gain = sGain.getNextValue();
+        const float byp = sBypass.getNextValue();
+        const float autoBlend = sAuto.getNextValue();
+
+        for (int c = 0; c < nCh; ++c)
+        {
+            const double d = dryNow.getSample (c, i);
+            const double w = buffer.getSample (c, start + i);
+            const double kd = hpD[c].process (shelfD[c].process (d));
+            const double kw = hpW[c].process (shelfW[c].process (w));
+            accD += kd * kd;
+            accW += kw * kw;
+        }
+        const float agNow = (float) agGain;
+        agGain += agStep;
+        if (++agCount == kAgBlock)
+            updateAutoGain();
+        const float ag = 1.0f + (agNow - 1.0f) * autoBlend;
+
+        for (int c = 0; c < nCh; ++c)
+        {
+            float* out = buffer.getWritePointer (c, start);
+            const float d = dryNow.getSample (c, i);
+            float o = out[i] * ag * gain;
+            o += (d - o) * byp;
+            out[i] = o;
+        }
+    }
+}
+
+juce::AudioProcessorParameter* HanamiAudioProcessor::getBypassParameter() const
+{
+    return apvts.getParameter (pid::bypass);
+}
+
+juce::AudioProcessorEditor* HanamiAudioProcessor::createEditor()
+{
+    return new HanamiAudioProcessorEditor (*this);
+}
+
+void HanamiAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    juce::XmlElement root ("HanamiState");
+    root.setAttribute ("version", 1);
+    root.setAttribute ("uiW", uiWidth);
+    root.setAttribute ("uiH", uiHeight);
+    if (auto xml = apvts.copyState().createXml())
+        root.addChildElement (xml.release());
+    copyXmlToBinary (root, destData);
+}
+
+void HanamiAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || ! xml->hasTagName ("HanamiState"))
+        return;
+    if (auto* st = xml->getChildByName (apvts.state.getType()))
+        apvts.replaceState (juce::ValueTree::fromXml (*st));
+    uiWidth = xml->getIntAttribute ("uiW", uiWidth);
+    uiHeight = xml->getIntAttribute ("uiH", uiHeight);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new HanamiAudioProcessor();
+}

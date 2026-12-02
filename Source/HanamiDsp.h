@@ -1,0 +1,71 @@
+// Hanami compressor core. Runs at the oversampled rate (see PluginProcessor).
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace hanami
+{
+
+constexpr int kMaxChannels = 2;
+constexpr int kOversamplingFactorLog2 = 2;   // 4x: keeps the generated harmonics (up to 5x) from aliasing
+constexpr float kKneeDb = 6.0f;              // soft knee width around the threshold
+
+// Harmonics follow the gain reduction: these amounts (relative to the fundamental) at 12 dB of
+// gain reduction, proportional to it, and no further growth beyond 20 dB.
+constexpr float kHarmRefGrDb = 12.0f;
+constexpr float kHarmMaxGrDb = 20.0f;
+constexpr float kH2 = 0.05f, kH3 = 0.03f, kH4 = 0.02f, kH5 = 0.005f;
+
+constexpr double kEnvReleaseS = 0.1;   // peak follower that normalises the harmonic shaper
+constexpr double kDcHz = 10.0;         // DC blocker on the generated harmonics
+
+/** Output level (dB) of the static curve for an input level (dB), soft knee of kKneeDb. */
+inline float staticOutputDb (float inDb, float threshDb, float ratio) noexcept
+{
+    const float over = inDb - threshDb;
+    if (2.0f * over < -kKneeDb)
+        return inDb;
+    if (2.0f * std::abs (over) <= kKneeDb)
+    {
+        const float t = over + 0.5f * kKneeDb;
+        return inDb + (1.0f / ratio - 1.0f) * t * t / (2.0f * kKneeDb);
+    }
+    return threshDb + over / ratio;
+}
+
+/** Harmonic amount for a gain reduction: 1 at 12 dB, proportional below, 20/12 from 20 dB up. */
+inline float harmonicScale (float grDb) noexcept
+{
+    return juce::jlimit (0.0f, kHarmMaxGrDb, grDb) / kHarmRefGrDb;
+}
+
+/** Linked peak detector -> soft-knee gain computer -> attack/release in dB -> gain,
+    then the harmonic shaper on the compressed signal. */
+class Compressor
+{
+public:
+    void prepare (double sampleRate, int numChannels);
+    void reset() noexcept;
+    void setParams (float threshDb, float ratio, float attackMs, float releaseMs) noexcept;
+
+    /** In place. Returns the largest gain reduction (dB) reached in the block. */
+    float process (float* const* channels, int numChannels, int numSamples) noexcept;
+
+    float getGainReductionDb() const noexcept { return gr; }
+
+private:
+    void updateCoefficients() noexcept;
+
+    double fs = 44100.0;
+    int nCh = 1;
+    float thresh = -18.0f, ratio = 4.0f, attackMs = 10.0f, releaseMs = 100.0f;
+    float aA = 0.0f, aR = 0.0f, envRel = 0.0f;
+    float gr = 0.0f;
+    float env[kMaxChannels] {};
+    double dcX[kMaxChannels] {}, dcY[kMaxChannels] {}, dcR = 0.0;
+};
+
+} // namespace hanami
