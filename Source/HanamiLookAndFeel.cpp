@@ -136,8 +136,17 @@ void HanamiLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
     g.drawRoundedRectangle (r, corner, 1.0f);
 }
 
-juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return uiFont (juce::jmin (15.0f, (float) h * 0.5f)); }
-juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight()); }
-juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (15.0f); }
+// JUCE squeezes button text sideways (down to 70 %) when it thinks it might not fit; draw it at its true width
+void HanamiLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
+{
+    g.setFont (getTextButtonFont (b, b.getHeight()));
+    g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
+                  .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+    g.drawText (b.getButtonText(), b.getLocalBounds().reduced (4, 0), juce::Justification::centred, false);
+}
+
+juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return uiFont (juce::jmin (16.0f, (float) h * 0.55f), true); }
+juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
+juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
 
 } // namespace hanami

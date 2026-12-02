@@ -187,6 +187,18 @@ int main (int argc, char* argv[])
         check ("undo threshold", get ("thresh"), -30.0f, 0.05f);
     }
 
+    // the threshold readout stays inside the graph at both ends of the range (and so does the GR readout)
+    for (float t : { 6.0f, -80.0f })
+    {
+        setP ("thresh", t);
+        settle();
+        auto& gv = hed->getGraph();
+        (void) gv.createComponentSnapshot (gv.getLocalBounds(), true, 1.0f);   // paints it
+        check1 ("threshold readout inside the graph at " + String (t, 0) + " dB", gv.testPlot().contains (gv.testThreshBox()));
+    }
+    setP ("thresh", -30.0f);
+    settle();
+
     // auto gain
     hed->getAutoGainButton().triggerClick();
     settle();

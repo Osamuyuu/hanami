@@ -52,6 +52,7 @@ public:
     // geometry hooks for the UI test
     float testYForDb (float db) const { return yForDb (db); }
     juce::Rectangle<float> testPlot() const { return plot; }
+    juce::Rectangle<float> testThreshBox() const { return threshBox; }
     float testLatestIn() const { return inH[(size_t) ((head - 1 + kHistory) % kHistory)]; }
 
 private:
@@ -66,7 +67,7 @@ private:
     juce::RangedAudioParameter* threshP = nullptr;
     std::array<float, kHistory> inH {}, outH {}, grH {};
     int head = 0;
-    juce::Rectangle<float> plot;
+    juce::Rectangle<float> plot, threshBox;
     bool hoverThresh = false, dragging = false;
 };
 

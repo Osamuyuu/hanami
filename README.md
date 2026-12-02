@@ -39,8 +39,8 @@ first blocked attempt.
 | Gain | −12 … +12 dB, applied after the mix |
 | Auto Gain | slowly (about 2 s) matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level |
 | Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out |
-| Display | history of input level, output level and gain reduction; IN · GR · OUT meters |
-| Themes | Sakura (white & pink, the default) or Dark, from the gear button; remembered per computer |
+| Display | history of input level, output level and gain reduction (sky blue); IN · GR · OUT meters |
+| Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button; remembered per computer |
 
 ## How it works
 

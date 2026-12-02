@@ -17,11 +17,11 @@ struct Palette
     juce::Colour buttonOn, buttonOnText, bypassOn;
     juce::Colour popupBg, popupHighlight, popupHighlightText, editorBg;
     juce::Colour thresh, threshText;
-    juce::Colour gr, grFill;               // gain reduction line / fill
+    juce::Colour gr, grFill, grText;       // gain reduction: line and meter bar / fill under the line / numbers
     juce::Colour inTop, inBottom;           // input level fill (gradient)
     juce::Colour outLine;                   // output level line
     juce::Colour meterWell, meterLow, meterHigh, meterClip;
-    juce::Colour petal, petalCentre;        // decoration and the title flower
+    juce::Colour petal, petalCentre, flowerEye;   // loose petals (transparent = none), the title flower, its centre
     juce::Colour readoutBg, readoutLine;
 };
 

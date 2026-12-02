@@ -31,6 +31,19 @@ namespace
         return gear;
     }
 
+    /** A small box behind text drawn over the graph, so the traces never run through it. */
+    void readoutBox (juce::Graphics& g, juce::Rectangle<float> r)
+    {
+        const auto& p = pal();
+        g.setColour (p.readoutBg);
+        g.fillRoundedRectangle (r, 5.0f);
+        if (! p.readoutLine.isTransparent())
+        {
+            g.setColour (p.readoutLine);
+            g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+        }
+    }
+
     void panel (juce::Graphics& g, juce::Rectangle<float> r)
     {
         const auto& p = pal();
@@ -55,7 +68,8 @@ HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::S
     slider.onValueChange = [this] { refreshValue(); };
 
     valueLabel.setJustificationType (juce::Justification::centred);
-    valueLabel.setFont (uiFont (13.5f));
+    valueLabel.setFont (uiFont (15.0f, true));
+    valueLabel.setMinimumHorizontalScale (1.0f);   // never squeezed sideways
     valueLabel.setEditable (false, true, false);
     valueLabel.onTextChange = [this]
     {
@@ -68,7 +82,8 @@ HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::S
 
     nameLabel.setText (title, juce::dontSendNotification);
     nameLabel.setJustificationType (juce::Justification::centred);
-    nameLabel.setFont (uiFont (14.0f));
+    nameLabel.setFont (uiFont (15.0f, true));
+    nameLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (nameLabel);
 
     applyThemeColours();
@@ -90,8 +105,8 @@ void HanamiKnob::applyThemeColours()
 void HanamiKnob::resized()
 {
     auto r = getLocalBounds();
-    valueLabel.setBounds (r.removeFromTop (24).withSizeKeepingCentre (juce::jmin (r.getWidth() - 12, 96), 22));
-    nameLabel.setBounds (r.removeFromBottom (22));
+    valueLabel.setBounds (r.removeFromTop (27).withSizeKeepingCentre (juce::jmin (r.getWidth() - 12, 100), 25));
+    nameLabel.setBounds (r.removeFromBottom (24));
     const int d = juce::jmax (20, juce::jmin (r.getWidth(), r.getHeight()) - 4);
     slider.setBounds (r.withSizeKeepingCentre (d, d));
 }
@@ -151,14 +166,14 @@ void GraphView::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
     panel (g, bounds);
 
-    g.setFont (uiFont (10.5f));
+    g.setFont (uiFont (12.5f));
     for (int db : { 0, -12, -24, -36, -48, -60, -72 })
     {
         const float y = yForDb ((float) db);
         g.setColour (p.line.withAlpha (0.7f));
         g.drawHorizontalLine (juce::roundToInt (y), plot.getX(), plot.getRight());
         g.setColour (p.textDim);
-        g.drawText (juce::String (db), juce::Rectangle<float> (bounds.getX() + 2.0f, y - 7.0f, 28.0f, 14.0f),
+        g.drawText (juce::String (db), juce::Rectangle<float> (bounds.getX() + 1.0f, y - 8.0f, 30.0f, 16.0f),
                     juce::Justification::centredRight);
     }
 
@@ -199,11 +214,6 @@ void GraphView::paint (juce::Graphics& g)
         g.setColour (p.thresh.withAlpha (a));
         g.drawLine (plot.getX(), y, plot.getRight(), y, hoverThresh || dragging ? 2.2f : 1.5f);
         g.fillRoundedRectangle (plot.getX() + 10.0f, y - 3.5f, 40.0f, 7.0f, 3.0f);
-        g.setFont (uiFont (12.0f));
-        g.setColour (p.threshText.withAlpha (a));
-        g.drawText ("Threshold " + juce::String (t, 1) + " dB",
-                    juce::Rectangle<float> (plot.getX() + 56.0f, y - 18.0f, 200.0f, 15.0f),
-                    juce::Justification::centredLeft);
     }
     // gain reduction, hanging from the top
     {
@@ -225,15 +235,34 @@ void GraphView::paint (juce::Graphics& g)
         g.setColour (p.gr);
         g.strokePath (line, juce::PathStrokeType (1.6f));
     }
+    // threshold readout, above the line (below it when the line is at the very top)
+    {
+        const float t = threshP->convertFrom0to1 (threshP->getValue());
+        const float y = yForDb (t);
+        const auto font = uiFont (13.5f, true);
+        const auto text = "Threshold " + juce::String (t, 1) + " dB";
+        auto box = juce::Rectangle<float> (plot.getX() + 56.0f, y - 24.0f,
+                                           juce::GlyphArrangement::getStringWidth (font, text) + 14.0f, 20.0f);
+        if (box.getY() < plot.getY() + 2.0f)
+            box.setY (y + 5.0f);
+        threshBox = box;
+        readoutBox (g, box);
+        g.setFont (font);
+        g.setColour (p.threshText.withAlpha (hoverThresh || dragging ? 1.0f : 0.9f));
+        g.drawText (text, box, juce::Justification::centred, false);
+    }
     g.restoreState();
 
     // current gain reduction
     const float now = grH[(size_t) ((head - 1 + kHistory) % kHistory)];
-    g.setFont (uiFont (15.0f, true));
-    g.setColour (p.gr);
+    const auto grFont = uiFont (17.0f, true);
+    const float grW = juce::GlyphArrangement::getStringWidth (grFont, "GR -00.0 dB") + 18.0f;   // fixed: no jumping
+    const auto grBox = juce::Rectangle<float> (plot.getRight() - grW - 6.0f, plot.getY() + 6.0f, grW, 26.0f);
+    readoutBox (g, grBox);
+    g.setFont (grFont);
+    g.setColour (p.grText);
     g.drawText ("GR " + (now >= 0.05f ? "-" + juce::String (now, 1) : juce::String ("0.0")) + " dB",
-                juce::Rectangle<float> (plot.getRight() - 150.0f, plot.getY() + 4.0f, 144.0f, 20.0f),
-                juce::Justification::centredRight);
+                grBox.reduced (9.0f, 0.0f), juce::Justification::centredRight, false);
 }
 
 void GraphView::mouseMove (const juce::MouseEvent& e)
@@ -309,8 +338,8 @@ void MeterView::paint (juce::Graphics& g)
     panel (g, bounds);
 
     auto r = bounds.reduced (10.0f, 8.0f);
-    auto top = r.removeFromTop (18.0f);
-    auto bottom = r.removeFromBottom (16.0f);
+    auto top = r.removeFromTop (20.0f);
+    auto bottom = r.removeFromBottom (18.0f);
     r.removeFromTop (4.0f);
     r.removeFromBottom (4.0f);
 
@@ -345,7 +374,7 @@ void MeterView::paint (juce::Graphics& g)
         g.fillRoundedRectangle (c.withHeight (c.getHeight() * juce::jlimit (0.0f, 1.0f, gr / 24.0f)), 2.0f);
     }
 
-    g.setFont (uiFont (11.0f));
+    g.setFont (uiFont (13.0f, true));
     auto readout = [&] (int col, const juce::String& s, juce::Colour colour)
     {
         g.setColour (colour);
@@ -354,9 +383,10 @@ void MeterView::paint (juce::Graphics& g)
     };
     auto dbText = [] (float v) { return v <= -99.0f ? juce::String ("-inf") : juce::String (v, 1); };
     readout (0, dbText (inHold), inHold > 0.0f ? p.meterClip : p.text);
-    readout (1, grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), p.gr);
+    readout (1, grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), p.grText);
     readout (2, dbText (outHold), outHold > 0.0f ? p.meterClip : p.text);
 
+    g.setFont (uiFont (12.5f, true));
     g.setColour (p.textDim);
     const char* names[] = { "IN", "GR", "OUT" };
     for (int col = 0; col < 3; ++col)
@@ -394,7 +424,8 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
         addAndMakeVisible (b);
     }
     ratioLabel.setText ("Ratio", juce::dontSendNotification);
-    ratioLabel.setFont (uiFont (14.0f));
+    ratioLabel.setFont (uiFont (15.0f, true));
+    ratioLabel.setMinimumHorizontalScale (1.0f);
     ratioLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (ratioLabel);
 
@@ -403,7 +434,8 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     autoGainAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::autogain, autoGainButton);
     addAndMakeVisible (autoGainButton);
     autoGainValue.setJustificationType (juce::Justification::centred);
-    autoGainValue.setFont (uiFont (13.0f));
+    autoGainValue.setFont (uiFont (14.5f));
+    autoGainValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (autoGainValue);
 
     addAndMakeVisible (graph);
@@ -557,26 +589,31 @@ void HanamiAudioProcessorEditor::paint (juce::Graphics& g)
         { 0.61f, 0.62f, 9.0f, 1.2f },  { 0.70f, 0.33f, 12.0f, 3.2f }, { 0.79f, 0.68f, 8.0f, 5.3f },
         { 0.87f, 0.28f, 10.0f, 0.9f },
     };
-    g.setColour (p.petal.withMultipliedAlpha (2.2f));
-    for (const auto& pt : headerPetals)
-        g.fillPath (makePetal (pt.x * W, pt.y * hh, pt.len, pt.angle));
-    g.setColour (p.petal);
-    g.fillPath (makePetal (14.0f, H - 12.0f, 22.0f, 3.9f));
-    g.fillPath (makePetal (38.0f, H - 6.0f, 15.0f, 2.6f));
-    g.fillPath (makePetal (W - 20.0f, H - 16.0f, 20.0f, 0.7f));
+    if (! p.petal.isTransparent())   // Sakura; Dark has no decoration, like Tamer
+    {
+        g.setColour (p.petal.withMultipliedAlpha (2.2f));
+        for (const auto& pt : headerPetals)
+            g.fillPath (makePetal (pt.x * W, pt.y * hh, pt.len, pt.angle));
+        g.setColour (p.petal);
+        g.fillPath (makePetal (14.0f, H - 12.0f, 22.0f, 3.9f));
+        g.fillPath (makePetal (38.0f, H - 6.0f, 15.0f, 2.6f));
+        g.fillPath (makePetal (W - 20.0f, H - 16.0f, 20.0f, 0.7f));
+    }
 
     // title: a blossom and the name
     const float cy = hh * 0.5f;
     g.setColour (p.petalCentre);
     g.fillPath (makeBlossom (30.0f, cy, 13.0f, 0.3f));
-    g.setColour (p.accentText);
+    g.setColour (p.flowerEye);
     g.fillEllipse (30.0f - 3.0f, cy - 3.0f, 6.0f, 6.0f);
-    g.setFont (uiFont (24.0f, true));
+    const auto titleFont = uiFont (26.0f, true);
+    g.setFont (titleFont);
     g.setColour (p.title);
-    g.drawText ("HANAMI", juce::Rectangle<float> (52.0f, 0.0f, 150.0f, hh), juce::Justification::centredLeft);
-    g.setFont (uiFont (12.5f));
+    g.drawText ("HANAMI", juce::Rectangle<float> (52.0f, 0.0f, 200.0f, hh), juce::Justification::centredLeft);
+    const float subX = 52.0f + juce::GlyphArrangement::getStringWidth (titleFont, "HANAMI") + 14.0f;
+    g.setFont (uiFont (14.0f));
     g.setColour (p.textDim);
-    g.drawText ("compressor", juce::Rectangle<float> (160.0f, 2.0f, 120.0f, hh), juce::Justification::centredLeft);
+    g.drawText ("compressor", juce::Rectangle<float> (subX, 3.0f, 140.0f, hh), juce::Justification::centredLeft);
 }
 
 void HanamiAudioProcessorEditor::resized()
@@ -603,7 +640,7 @@ void HanamiAudioProcessorEditor::resized()
     for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
         k->setBounds (bottom.removeFromLeft (kw));
 
-    ratioLabel.setBounds (ratioCol.removeFromTop (22));
+    ratioLabel.setBounds (ratioCol.removeFromTop (24));
     ratioCol.removeFromTop (2);
     for (int row = 0; row < 2; ++row)
     {
@@ -614,5 +651,5 @@ void HanamiAudioProcessorEditor::resized()
     }
     ratioCol.removeFromTop (10);
     autoGainButton.setBounds (ratioCol.removeFromTop (32).reduced (3, 0));
-    autoGainValue.setBounds (ratioCol.removeFromTop (22));
+    autoGainValue.setBounds (ratioCol.removeFromTop (24));
 }

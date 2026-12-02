@@ -39,7 +39,7 @@ namespace
         p.field = c (0xffffffff);
         p.line = c (0xffefd0dc);
         p.text = c (0xff5a3947);
-        p.textDim = c (0xff9a7282);
+        p.textDim = c (0xff7f5767);      // deep enough for small labels on the light background
         p.title = c (0xffd65a86);
         p.accent = c (0xffec85a6);
         p.accentText = c (0xffc54a78);
@@ -58,8 +58,9 @@ namespace
         p.editorBg = c (0xffffffff);
         p.thresh = c (0xffe2a71e);
         p.threshText = c (0xffa7720b);
-        p.gr = c (0xffd9466f);
-        p.grFill = c (0x2ed9466f);
+        p.gr = c (0xff5aaee6);           // sky blue
+        p.grFill = c (0x335aaee6);
+        p.grText = c (0xff2476b3);       // deeper sky blue: numbers must read on the light background
         p.inTop = c (0x80f3a9c0);      // lighter than the gain reduction so the two read apart
         p.inBottom = c (0x30f9cdd9);
         p.outLine = c (0xff8c4766);
@@ -69,12 +70,13 @@ namespace
         p.meterClip = c (0xffd23a5f);
         p.petal = c (0x26f08aad);
         p.petalCentre = c (0xffe8a3b8);
+        p.flowerEye = c (0xffc54a78);
         p.readoutBg = c (0xf5ffffff);
         p.readoutLine = c (0xffefd0dc);
         return p;
     }
 
-    // Night cherry blossoms: Tamer's dark base with pink accents.
+    // The look of Tamer's Dark theme (amber accents, green "on" buttons, no decoration); gain reduction in sky blue.
     Palette makeDark()
     {
         Palette p;
@@ -84,17 +86,17 @@ namespace
         p.field = c (0xff10131b);
         p.line = c (0xff1f2430);
         p.text = c (0xffc9ced8);
-        p.textDim = c (0xff6b7280);
-        p.title = c (0xfff08fb0);
-        p.accent = c (0xfff08fb0);
-        p.accentText = c (0xfff08fb0);
+        p.textDim = c (0xff8b93a3);      // a little lighter than Tamer's, so small labels read
+        p.title = c (0xfff2a93b);
+        p.accent = c (0xfff2a93b);
+        p.accentText = c (0xfff2a93b);
         p.knobTrack = c (0xff262b36);
         p.knobTop = c (0xff2c313d);
         p.knobBottom = c (0xff14171e);
         p.knobRim = c (0xff3a404d);
         p.knobPointer = juce::Colours::white.withAlpha (0.9f);
         p.knobShadow = juce::Colours::transparentBlack;
-        p.buttonOn = c (0xff7a3a55);
+        p.buttonOn = c (0xff2f6f4a);
         p.buttonOnText = juce::Colours::white;
         p.bypassOn = c (0xff8a3b3b);
         p.popupBg = c (0xff151924);
@@ -103,8 +105,9 @@ namespace
         p.editorBg = c (0xff151924);
         p.thresh = c (0xfff5c518);
         p.threshText = c (0xfff5c518);
-        p.gr = c (0xffff6f91);
-        p.grFill = c (0x40ff6f91);
+        p.gr = c (0xff6cc6ff);           // sky blue
+        p.grFill = c (0x386cc6ff);
+        p.grText = c (0xff6cc6ff);
         p.inTop = c (0xd9474d5c);
         p.inBottom = c (0x40474d5c);
         p.outLine = c (0xffe6e6e6);
@@ -112,8 +115,9 @@ namespace
         p.meterLow = c (0xff3fbf5f);
         p.meterHigh = c (0xffe0483e);
         p.meterClip = c (0xffe0483e);
-        p.petal = c (0x14f08fb0);
-        p.petalCentre = c (0xfff5b8cb);
+        p.petal = juce::Colours::transparentBlack;
+        p.petalCentre = c (0xfff2a93b);
+        p.flowerEye = c (0xff10131b);
         p.readoutBg = c (0xe0151924);
         p.readoutLine = juce::Colours::transparentBlack;
         return p;
