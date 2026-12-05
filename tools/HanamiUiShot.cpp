@@ -893,11 +893,19 @@ int main (int argc, char* argv[])
         Array<Component*> withTips { &hed->getAutoGainButton(), &hed->getSlotButton (0), &hed->getSlotButton (1), &hed->getCopyButton(),
                                      &hed->getUndoButton(), &hed->getRedoButton(), &hed->getListenButton (0), &hed->getListenButton (1),
                                      &hed->getListenButton (2), &hed->getBypassButton(), &hed->getHarmKnob().getSlider() };
+        // The text is read from each component's TooltipClient. TooltipWindow::getTipFor() is not used: it returns
+        // an empty string whenever the process is not the foreground app (JUCE 9 WindowingHelpers), which is the
+        // case for this test on the macOS CI runner.
+        const auto tipOf = [] (Component& c)
+        {
+            auto* client = dynamic_cast<TooltipClient*> (&c);
+            return client != nullptr ? client->getTooltip() : String();
+        };
         int missing = 0;
         for (auto* c : withTips)
-            missing += hed->getTooltipWindow().getTipFor (*c).isEmpty() ? 1 : 0;
+            missing += tipOf (*c).isEmpty() ? 1 : 0;
         check ("Auto Gain, compare-row buttons and the Harmonics knob have a tooltip (missing)", (float) missing, 0.0f, 0.0f);
-        hed->getTooltipWindow().displayTip ({ ed->getScreenX() + 300, ed->getScreenY() + 60 }, hed->getTooltipWindow().getTipFor (hed->getListenButton (1)));
+        hed->getTooltipWindow().displayTip ({ ed->getScreenX() + 300, ed->getScreenY() + 60 }, tipOf (hed->getListenButton (1)));
         check1 ("a displayed tooltip is drawn in the theme's colours",
                 sameColour (hed->getTooltipWindow().findColour (TooltipWindow::backgroundColourId), hanami::pal().popupBg));
         savePng (*ed, File (prefix + "_sakura_tooltip.png"));
