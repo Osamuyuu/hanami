@@ -9,11 +9,17 @@ on:
   release:
     types: [ published ]
   workflow_dispatch:
+  workflow_call:   # from build.yml, right after it has published a release
+    inputs:
+      after_release:
+        type: boolean
+        default: false
 
 jobs:
   install:
     # skipped for the very first push of the repository (there is no release to install yet)
-    if: github.event_name != 'push' || github.event.before != '0000000000000000000000000000000000000000'
+    # (called from build.yml the event is still the tag push, whose "before" is all zeros as well)
+    if: inputs.after_release || github.event_name != 'push' || github.event.before != '0000000000000000000000000000000000000000'
     runs-on: macos-15-intel
     timeout-minutes: 20
     steps:

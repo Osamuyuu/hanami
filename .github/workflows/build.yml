@@ -51,7 +51,6 @@ jobs:
         run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost ~/Library/Audio/Plug-Ins/Components/Hanami.component work_au
 
       - name: UI snapshot and interaction test
-        continue-on-error: true
         run: build/HanamiUiShot_artefacts/Release/HanamiUiShot ui_mac
 
       - name: Package
@@ -76,12 +75,6 @@ jobs:
           path: ui_mac_*.png
           if-no-files-found: ignore
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Hanami-mac.zip
-
   windows:
     runs-on: windows-2022
     steps:
@@ -103,6 +96,12 @@ jobs:
       - name: Measurements, VST3
         run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost.exe build/Hanami_artefacts/Release/VST3/Hanami.vst3 work_vst3
 
+      - name: UI snapshot and interaction test
+        run: build/HanamiUiShot_artefacts/Release/HanamiUiShot.exe ui_win
+
+      - name: Installer scripts (on copies that install into a temp folder)
+        run: python tests/check_install_bat.py
+
       - name: Package
         shell: pwsh
         run: |
@@ -116,8 +115,43 @@ jobs:
           name: Hanami-windows
           path: dist/Hanami-windows.zip
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-windows
+          path: ui_win_*.png
+          if-no-files-found: ignore
+
+  # One release with both zips, published only after both platforms have built and passed their tests.
+  # (Each job attaching its own zip made the release appear as soon as the first one finished: until the
+  # other was done - or for good, if it failed - "latest" had no Hanami-mac.zip for install-mac.sh to fetch.)
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ mac, windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hanami-mac
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Hanami-windows
+          path: dist
+
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Hanami-windows.zip
+          files: |
+            dist/Hanami-mac.zip
+            dist/Hanami-windows.zip
+
+  # The documented one-line macOS install, run against the release that was just published. (A release made
+  # with the workflow's own token does not start other workflows, so the "release: published" trigger of
+  # verify-mac-install.yml cannot be relied on for this.)
+  verify-mac-install:
+    needs: release
+    uses: ./.github/workflows/verify-mac-install.yml
+    with:
+      after_release: true
