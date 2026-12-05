@@ -98,9 +98,8 @@ A / B, Listen, Bypass, value boxes, tooltips, menu, layout at the smallest and l
 `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a temp folder. CI runs
 the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI test on both and the
 installer test on Windows; a failure in any of them stops the release. The VST3 measurements on both platforms
-download the published 1.1.1 build and pass it as the fourth argument (this step has not run on GitHub at the time
-of writing; the comparison was run on Windows against a local build of the 1.1.1 sources). The Audio Unit reset
-in `HanamiHost` has not been built or run on macOS at the time of writing.
+download the published 1.1.1 build and pass it as the fourth argument. For the Audio Unit, `HanamiHost` resets the
+plug-in with `AudioUnitReset`, because JUCE's Audio Unit hosting does not pass `reset()` on to the plug-in.
 
 ## Changes in 1.2.0
 
