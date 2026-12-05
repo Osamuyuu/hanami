@@ -396,8 +396,9 @@ check("NaN sample with Auto Gain on: the correction keeps following the material
 
 # ---------------------------------------------------------------- 10) host reset, tail
 print("10) host reset() between two renders / tail")
-# A VST3 host's reset() switches the plug-in off and on again, which prepares it afresh: the plug-in's own reset()
-# is reached this way only in the Audio Unit. HanamiUiShot calls reset() directly, in every format.
+# JUCE's VST3 hosting resets a plug-in by switching processing and the plug-in off and on again: the plug-in's
+# reset() is called, but prepareToPlay() follows, so this does not show what reset() does on its own.
+# HanamiUiShot calls reset() directly.
 loud_end = np.concatenate([voice[:fs * 3] * 0.2, voice[:fs * 2]])
 for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"}), ("Auto Gain", {"Auto Gain": "@1"})):
     Pr = dict(COMMON, Threshold="-30", Ratio="8:1", Release="500", **extra_p)
@@ -405,7 +406,7 @@ for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"})
     _, y2, lat, out = run("reset_b_" + label[:3], loud_end, fs, Pr, extra=["--reset"])
     dev = float(np.max(np.abs(y1 - y2)))
     head = float(np.max(np.abs(y1[:200] - y2[:200])))
-    check(f"render after the host's reset() (VST3: prepared again, AU: reset()) = first render, {label}", "reset() called" in out and dev < 1e-7,
+    check(f"render after the host's reset() = first render, {label}", "reset() called" in out and dev < 1e-7,
           f"max difference {dev:.1e} (first 200 samples {head:.1e})")
 
 for label, amp, T, rel in (("default release", 0.5, "-40", "100"), ("hot signal, release 500 ms", 1.0, "-20", "500")):

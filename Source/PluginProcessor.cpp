@@ -135,6 +135,8 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         hpD[c] = hpW[c] = hp;
     }
     agA = 1.0 - std::exp (-(double) kAgBlock / (sampleRate * kAgTauS));
+    // half a second more than the longest block the host said it would send (see reset())
+    stoppedAfterMs = 500 + (juce::uint32) std::ceil (1000.0 * maxBlock / sampleRate);
     resetState();
 }
 
@@ -142,15 +144,18 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 // Hosts call this between two renders (VST3 setProcessing (false), Audio Unit Reset) without prepareToPlay().
 void HanamiAudioProcessor::reset()
 {
-    // Not every reset() comes between two renders. JUCE's Audio Unit wrapper also calls it while the audio is
-    // running, right after the host has switched Bypass on through the Audio Unit's bypass property. Clearing
-    // the delayed input and jumping the bypass fade there would turn the 20 ms cross-fade into a gap of one
-    // latency and a click. So while Bypass is on but the fade towards it has not finished, nothing is reset:
-    // the audio carries on as it does when Bypass is switched by its parameter.
-    // (A host that switches Bypass on between two renders and then resets gets that fade at the start of the
-    // next render instead; with Bypass on before the earlier render ended, everything is cleared as usual.)
-    if (rawBypass->load() > 0.5f && ! bypassSettled.load())
+    // JUCE's Audio Unit wrapper also calls reset() when the host switches Bypass on through the Audio Unit's
+    // bypass property, whether or not audio is running at that moment. While it runs, clearing the delayed input
+    // and jumping the bypass fade would replace the 20 ms cross-fade with a gap of one latency (silence) and an
+    // instant switch. So with Bypass on, the fade towards it not finished and audio processed since the last
+    // reset, the reset is left to the next block, which tells the two cases apart: if it comes less than
+    // stoppedAfterMs after the last block, the audio has carried on and nothing is cleared; if it comes later,
+    // the audio had stopped and everything is cleared before that block is processed.
+    if (rawBypass->load() > 0.5f && ! bypassSettled.load() && audioSeen.load())
+    {
+        resetPending.store (true);
         return;
+    }
     resetState();
 }
 
@@ -182,6 +187,8 @@ void HanamiAudioProcessor::resetState()
     agHold = 0;
     resetAutoGain();
     bypassSettled.store (rawBypass->load() > 0.5f);
+    audioSeen.store (false);
+    resetPending.store (false);
 }
 
 void HanamiAudioProcessor::resetAutoGain() noexcept
@@ -229,6 +236,10 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     if (n <= 0 || nCh <= 0 || oversampling == nullptr)
         return;
 
+    // a reset() that waited for this block (see reset()): it is carried out if the audio had stopped in between
+    if (resetPending.exchange (false) && nowMs() - lastBlockMs.load() >= stoppedAfterMs)
+        resetState();
+
     // Inf / NaN in the input (a broken plug-in upstream) would stay in the filters and followers for good
     // and come out as NaN even with Bypass on: such a sample is treated as silence
     for (int c = 0; c < nCh; ++c)
@@ -260,6 +271,8 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     for (int c = 0; c < nCh; ++c)
         storeMax (outPeak[c], buffer.getMagnitude (c, 0, n));
     bypassSettled.store (! sBypass.isSmoothing() && sBypass.getCurrentValue() >= 1.0f);
+    lastBlockMs.store (nowMs());
+    audioSeen.store (true);
     blockCount.fetch_add (1);
 }
 
@@ -433,7 +446,7 @@ void HanamiAudioProcessor::parameterGestureChanged (int parameterIndex, bool sta
     // gestures come from this plug-in's own controls; automation played by the host has none
     if (applying || ! juce::MessageManager::existsAndIsCurrentThread())
         return;
-    const auto now = juce::Time::getMillisecondCounter();
+    const auto now = nowMs();
     if (starting)
     {
         const bool sameMove = parameterIndex == lastGestureIndex && now - lastGestureEndMs < kSameGestureMs;
@@ -445,6 +458,11 @@ void HanamiAudioProcessor::parameterGestureChanged (int parameterIndex, bool sta
         lastGestureIndex = parameterIndex;
         lastGestureEndMs = now;
     }
+}
+
+juce::uint32 HanamiAudioProcessor::nowMs() const noexcept
+{
+    return testClock != nullptr ? testClock() : juce::Time::getMillisecondCounter();
 }
 
 void HanamiAudioProcessor::markUndoStep()

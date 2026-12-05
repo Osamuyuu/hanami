@@ -1,7 +1,10 @@
 // Renders the real Hanami editor (same sources as the plug-in) to PNG while feeding audio, and runs
 // interaction tests on it, so the GUI can be checked without a DAW.
-// The displays are driven with a simulated clock (HanamiAudioProcessorEditor::tick), not the 60 Hz timer:
-// nothing here waits for real time or depends on how fast the machine is.
+// The displays are driven with a simulated clock (HanamiAudioProcessorEditor::tick), not the 60 Hz timer, the
+// processor's own millisecond clock (Undo steps, a reset() during the fade to Bypass) is replaced by fakeMs below
+// wherever a check depends on it, and mouse-wheel events carry made-up times: no check depends on the wall clock
+// or on how fast the machine is.
+// (settle() is the one real wait: it lets a dismissed menu window close, and no check depends on how long that takes.)
 // usage: HanamiUiShot out_prefix
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -16,6 +19,10 @@
 using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+// the processors' clock in these tests: it moves only when a test moves it
+static uint32 fakeMs = 5000000;
+static uint32 fakeClock() { return fakeMs; }
 
 static void savePng (Component& c, const File& f)
 {
@@ -84,11 +91,13 @@ int main (int argc, char* argv[])
     const int len = signal.getNumSamples();
 
     int fails = 0;
+    // (a value that would print as 0.000 but is not 0 is printed in full)
+    auto num = [] (float v) { return v != 0.0f && std::abs (v) < 5.0e-4f ? String (v, 2, true) : String (v, 3); };
     auto check = [&] (const String& what, float got, float want, float tol)
     {
         const bool ok = std::abs (got - want) <= tol;
         if (! ok) ++fails;
-        say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + String (got, 3) + ", want " + String (want, 3));
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + num (got) + ", want " + num (want));
     };
     auto check1 = [&] (const String& what, bool ok) { check (what, ok ? 1.0f : 0.0f, 1.0f, 0.0f); };
     auto checkText = [&] (const String& what, const String& got, const String& want)
@@ -111,8 +120,8 @@ int main (int argc, char* argv[])
         check ("processBlock before prepareToPlay returns, audio untouched", buf.getMagnitude (0, 300), 0.25f, 0.0f);
     }
     // reset() (what a host calls between two renders without prepareToPlay): nothing of the earlier audio is left.
-    // (A VST3 host's reset re-prepares the plug-in, so check_hanami's "--reset" runs reach reset() itself only
-    // in the Audio Unit: this is the test of reset() for every format.)
+    // (JUCE's VST3 hosting prepares the plug-in again right after its reset(), so check_hanami's "--reset" runs do
+    // not show what reset() does on its own: this is the test of reset().)
     {
         struct Setting { const char* name; const char* id; float value; const char* id2; float value2; };
         const Setting settings[] = { { "Mix 50 %, Auto Gain", "mix", 0.5f, "autogain", 1.0f },
@@ -180,6 +189,7 @@ int main (int argc, char* argv[])
             p->setPlayConfigDetails (2, 2, sr, block);
             p->apvts.getParameter ("thresh")->setValueNotifyingHost (0.3f);
             p->apvts.getParameter ("autogain")->setValueNotifyingHost (1.0f);
+            p->setClockForTesting (fakeClock);
             p->prepareToPlay (sr, block);
             return p;
         };
@@ -196,6 +206,7 @@ int main (int argc, char* argv[])
                     a.setSample (c, i, v);
                     b.setSample (c, i, v);
                 }
+            fakeMs += 12;   // the blocks come in real time (512 samples = 11.6 ms)
             withReset->processBlock (a, m);
             without->processBlock (b, m);
         };
@@ -239,8 +250,135 @@ int main (int argc, char* argv[])
         check ("  ... the Auto Gain amount is kept (dB)", withReset->autoGainDb.load() - agBefore, 0.0f, 0.2f);
         check1 ("  ... (the Auto Gain amount was not 0 dB: " + String (agBefore, 2) + " dB)", agBefore > 0.5f);
     }
+    // The same reset() (Bypass on, its fade not finished) also comes while the audio is stopped: JUCE's Audio Unit
+    // wrapper sends it whenever the host switches the bypass property on, and a host may switch Bypass on between
+    // two renders and reset before the next one. The next block tells the two apart. If it comes less than half a
+    // second more than one block (of the size given to prepareToPlay) after the last block, the audio has carried
+    // on: nothing is cleared, the output is that of the same switch without reset(). If it comes later, the audio
+    // had stopped: everything is cleared before that block, silence gives silence, and then the output is that of
+    // a new instance with Bypass on. If no block has been processed since an earlier reset(), there is nothing to
+    // keep: the reset() is carried out at once, whenever the next block comes.
+    {
+        struct Case { const char* name; int blk; uint32 resetAfterMs, nextBlockAfterMs; bool cleared; bool hostResetFirst = false; };
+        const Case cases[] = {
+            { "audio stopped, Bypass on + reset() at once, next render 2 s later", 512, 0, 2000, true },
+            { "audio stopped for 60 s, Bypass on + reset() just before the next render", 512, 60000, 60000, true },
+            { "Bypass on + reset(), next block 0.6 s after the last (blocks of 512)", 512, 0, 600, true },
+            { "Bypass on + reset(), next block 0.4 s after the last (blocks of 512): a late block", 512, 0, 400, false },
+            { "Bypass on + reset(), blocks of 32768 (0.74 s), next block 1.0 s after the last", 32768, 0, 1000, false },
+            { "Bypass on + reset(), blocks of 32768 (0.74 s), next block 1.3 s after the last", 32768, 0, 1300, true },
+            { "host reset() with Bypass off, then Bypass on + reset(), next block 0.1 s after the last", 512, 0, 100, true, true } };
+        for (const auto& cs : cases)
+        {
+            const int blk = cs.blk;
+            const uint32 blkMs = (uint32) std::ceil (1000.0 * blk / sr);
+            auto make = [&] (bool bypassOn)
+            {
+                auto p = std::make_unique<HanamiAudioProcessor>();
+                p->setPlayConfigDetails (2, 2, sr, blk);
+                p->apvts.getParameter ("thresh")->setValueNotifyingHost (0.3f);
+                p->apvts.getParameter ("autogain")->setValueNotifyingHost (1.0f);
+                p->apvts.getParameter ("bypass")->setValueNotifyingHost (bypassOn ? 1.0f : 0.0f);
+                p->setClockForTesting (fakeClock);
+                p->prepareToPlay (sr, blk);
+                return p;
+            };
+            // ref: a new instance with Bypass on (cleared), or a twin that gets the same switch without reset()
+            auto used = make (false), ref = make (cs.cleared);
+            const String name (cs.name);
+            const int lat = used->getLatencySamples();
+            AudioBuffer<float> a (2, blk), b (2, blk);
+            MidiBuffer m;
+            auto sine = [&] (AudioBuffer<float>& buf, int k, float amp, double w)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blk; ++i)
+                        buf.setSample (c, i, amp * (float) std::sin (w * ((double) k * blk + i)));
+            };
+            float diff = 0.0f;
+            auto compare = [&]
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blk; ++i)
+                        diff = jmax (diff, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+            };
+            const int nIn = (int) std::ceil (2.3 * sr / blk);   // long enough for Auto Gain to rise
+            for (int k = 0; k < nIn; ++k)
+            {
+                fakeMs += blkMs;   // the blocks come in real time
+                sine (a, k, 0.8f, 0.1);
+                used->processBlock (a, m);
+                if (! cs.cleared)
+                {
+                    sine (b, k, 0.8f, 0.1);
+                    ref->processBlock (b, m);
+                }
+            }
+            const float agBefore = used->autoGainDb.load();
+            check1 (name + ": the earlier audio came out, Auto Gain had risen (" + String (agBefore, 1) + " dB)",
+                    a.getMagnitude (0, blk) > 1.0e-4f && agBefore > 0.5f);
+            fakeMs += cs.resetAfterMs;
+            if (cs.hostResetFirst)
+                used->reset();   // Bypass still off: carried out at once, nothing processed since
+            used->apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+            used->reset();
+            if (! cs.cleared)
+                ref->apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+            fakeMs += cs.nextBlockAfterMs - cs.resetAfterMs;
+            if (cs.cleared)
+            {
+                // (After the host's first reset() silence would come out as silence whatever the second one does:
+                // there the audio goes in straight away, and the first 20 ms show whether the fade was skipped.)
+                if (! cs.hostResetFirst)
+                {
+                    const int nSilent = (lat + (int) std::ceil (0.02 * sr)) / blk + 1;   // past the latency and the 20 ms fade
+                    float peak = 0.0f;
+                    for (int k = 0; k < nSilent; ++k)
+                    {
+                        a.clear();
+                        b.clear();
+                        used->processBlock (a, m);
+                        ref->processBlock (b, m);   // the new instance gets the same silence
+                        peak = jmax (peak, a.getMagnitude (0, blk));   // (start, length): both channels
+                        fakeMs += blkMs;
+                    }
+                    check (name + ": silence in gives silence out (peak)", peak, 0.0f, 0.0f);
+                    // (silence is below the loudness gate: an Auto Gain amount that was not cleared is still there)
+                    check ("  ... the Auto Gain amount is that of the new instance (dB)", used->autoGainDb.load() - ref->autoGainDb.load(), 0.0f, 0.0f);
+                }
+                for (int k = 0; k < (int) std::ceil (0.5 * sr / blk); ++k)
+                {
+                    sine (a, k, 0.5f, 0.07);
+                    sine (b, k, 0.5f, 0.07);
+                    used->processBlock (a, m);
+                    ref->processBlock (b, m);
+                    compare();
+                    fakeMs += blkMs;
+                }
+                if (cs.hostResetFirst)
+                    check (name + ": cleared at once, from the first block the output of a new instance with Bypass on (max difference)", diff, 0.0f, 0.0f);
+                else
+                    check ("  ... then the output of a new instance with Bypass on (max difference)", diff, 0.0f, 0.0f);
+            }
+            else
+            {
+                for (int k = nIn; k < nIn + (int) std::ceil (0.1 * sr / blk) + 1; ++k)   // past the latency and the 20 ms fade
+                {
+                    sine (a, k, 0.8f, 0.1);
+                    sine (b, k, 0.8f, 0.1);
+                    used->processBlock (a, m);
+                    ref->processBlock (b, m);
+                    compare();
+                    fakeMs += blkMs;
+                }
+                check (name + ": nothing cleared, the output of the switch without reset() (max difference)", diff, 0.0f, 0.0f);
+                check ("  ... and its Auto Gain amount (dB)", used->autoGainDb.load() - ref->autoGainDb.load(), 0.0f, 0.0f);
+            }
+        }
+    }
 
     auto proc = std::make_unique<HanamiAudioProcessor>();
+    proc->setClockForTesting (fakeClock);
     proc->setPlayConfigDetails (2, 2, sr, block);
     proc->prepareToPlay (sr, block);
     say ("latency: " + String (proc->getLatencySamples()) + " samples");
@@ -300,11 +438,12 @@ int main (int argc, char* argv[])
             && sameColour (img.getPixelAt (4, c.getHeight() / 2), hanami::paletteFor (id).bg);   // body margin
     };
     auto src = Desktop::getInstance().getMainMouseSource();
-    auto mouse = [&] (Component& c, Point<float> pos, Point<float> down, bool dragged, ModifierKeys mods = {})
+    auto mouse = [&] (Component& c, Point<float> pos, Point<float> down, bool dragged, ModifierKeys mods = {},
+                      Time when = Time::getCurrentTime())
     {
         return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
                            MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
-                           &c, &c, Time::getCurrentTime(), down, Time::getCurrentTime(), 1, dragged);
+                           &c, &c, when, down, when, 1, dragged);
     };
     // turn a knob the way the mouse does (press, drag up, release): one parameter gesture
     auto dragKnob = [&] (HanamiKnob& k, float pixelsUp)
@@ -446,8 +585,11 @@ int main (int argc, char* argv[])
         oneStep ("ratio button 1.5:1", "ratio", [&] { hed->getRatioButton (0).onClick(); });
         oneStep ("Auto Gain button", "autogain", [&] { press (hed->getAutoGainButton()); });
         oneStep ("typing 17.5 into the Knee box", "knee", [&] { typeInto (hed->getKneeKnob(), "17.5"); });
-        // mouse wheel: there is no mouse-down, the step comes from the parameter gesture
-        oneStep ("mouse wheel on the Mix knob", "mix", [&]
+        // mouse wheel: there is no mouse-down, the step comes from the parameter gesture. JUCE's slider ignores a
+        // wheel event that carries the same time as the one before it (it takes it for a duplicate), and the wall
+        // clock can read the same millisecond for many events in a row here: each notch gets a time of its own.
+        int64 wheelEventMs = 1000;
+        auto wheelMix = [&]
         {
             auto& sl = hed->getMixKnob().getSlider();
             const auto c = sl.getLocalBounds().getCentre().toFloat();
@@ -457,8 +599,10 @@ int main (int argc, char* argv[])
             wheel.isReversed = false;
             wheel.isSmooth = false;
             wheel.isInertial = false;
-            sl.mouseWheelMove (mouse (sl, c, c, false), wheel);
-        });
+            wheelEventMs += 10;
+            sl.mouseWheelMove (mouse (sl, c, c, false, {}, Time (wheelEventMs)), wheel);
+        };
+        oneStep ("mouse wheel on the Mix knob", "mix", wheelMix);
         oneStep ("threshold line dragged in the graph", "thresh", [&]
         {
             auto& gv = hed->getGraph();
@@ -469,28 +613,58 @@ int main (int argc, char* argv[])
             gv.mouseUp (mouse (gv, b, a, true));
         });
 
-        // moves of one control that follow each other within 0.4 s are one step (so a run of wheel notches is):
-        // two ratio buttons pressed one straight after the other
+        // Moves of one control less than 0.4 s apart are one step, 0.4 s or more apart they are two. The time
+        // runs from the end of one move to the start of the next, on the processor's clock (fakeMs here).
+        fakeMs += 1000;
         {
             typeInto (hed->getHarmKnob(), "130");
-            const int steps = proc->getHistorySizeForTesting();
-            const auto t0 = Time::getMillisecondCounter();
+            int steps = proc->getHistorySizeForTesting();
             hed->getRatioButton (1).onClick();
+            fakeMs += 399;
             hed->getRatioButton (3).onClick();
-            if (Time::getMillisecondCounter() - t0 < 300)
-            {
-                check ("two ratio buttons within 0.4 s add one undo step", (float) (proc->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
-                proc->undo();
-                check ("  one Undo: back to 4:1, Harmonics still 130 %", get ("ratio") * 1000.0f + get ("harm"), 2130.0f, 0.001f);
-            }
-            else
-            {
-                say ("  (skipped: the two clicks were not within 0.4 s on this machine)");
-                while (get ("ratio") != 2.0f)
-                    proc->undo();
-            }
+            check ("two ratio buttons 0.399 s apart add one undo step", (float) (proc->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+            proc->undo();
+            check ("  one Undo: back to 4:1, Harmonics still 130 %", get ("ratio") * 1000.0f + get ("harm"), 2130.0f, 0.001f);
             proc->undo();
             check ("  Harmonics back to 100 %", get ("harm"), 100.0f, 0.001f);
+
+            fakeMs += 1000;
+            typeInto (hed->getHarmKnob(), "130");
+            steps = proc->getHistorySizeForTesting();
+            hed->getRatioButton (1).onClick();
+            fakeMs += 400;
+            hed->getRatioButton (3).onClick();
+            check ("two ratio buttons 0.4 s apart add two undo steps", (float) (proc->getHistorySizeForTesting() - steps), 2.0f, 0.0f);
+            proc->undo();
+            check ("  first Undo: back to the first button (2:1), Harmonics still 130 %", get ("ratio") * 1000.0f + get ("harm"), 1130.0f, 0.001f);
+            proc->undo();
+            check ("  second Undo: back to 4:1", get ("ratio"), 2.0f, 0.001f);
+            proc->undo();
+            check ("  Harmonics back to 100 %", get ("harm"), 100.0f, 0.001f);
+
+            // a run of mouse-wheel notches on one knob, 0.1 s apart, then one more after a pause
+            fakeMs += 1000;
+            typeInto (hed->getHarmKnob(), "130");
+            steps = proc->getHistorySizeForTesting();
+            const float mix0 = get ("mix");
+            for (int k = 0; k < 4; ++k)
+            {
+                wheelMix();
+                fakeMs += 100;
+            }
+            const float mix4 = get ("mix");
+            check1 ("four wheel notches move Mix (" + String (mix0, 1) + " -> " + String (mix4, 1) + ")", std::abs (mix4 - mix0) > 1.0e-3f);
+            check ("four wheel notches 0.1 s apart add one undo step", (float) (proc->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+            fakeMs += 300;   // 0.4 s since the last notch
+            wheelMix();
+            check ("a notch 0.4 s later adds a second step", (float) (proc->getHistorySizeForTesting() - steps), 2.0f, 0.0f);
+            proc->undo();
+            check ("  first Undo: Mix as after the four notches", get ("mix"), mix4, 0.001f);
+            proc->undo();
+            check ("  second Undo: Mix as before them, Harmonics still 130 %", get ("mix") * 1000.0f + get ("harm"), mix0 * 1000.0f + 130.0f, 0.01f);
+            proc->undo();
+            check ("  Harmonics back to 100 %", get ("harm"), 100.0f, 0.001f);
+            fakeMs += 1000;
         }
 
         // several steps, then all the way back and forward again

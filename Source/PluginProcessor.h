@@ -55,6 +55,9 @@ public:
     void setActiveSlot (int slot);      // 0 = A, 1 = B; an empty slot starts as a copy of the current settings
     void copyActiveSlotToOther();
     int getHistorySizeForTesting() const;
+    // Tests only: replaces the millisecond clock that tells one move of a control from the next (Undo) and
+    // running audio from stopped audio (reset() during the fade to Bypass). Set it before the processor is used.
+    void setClockForTesting (juce::uint32 (*clock)()) noexcept { testClock = clock; }
 
     // for the editor: peaks / largest gain reduction since the editor last read them
     std::atomic<float> inPeak[2] {}, outPeak[2] {}, grPeak { 0.0f };
@@ -75,6 +78,7 @@ private:
     Settings captureSettings() const;
     void applySettings (const Settings&);
     void markUndoStep();
+    juce::uint32 nowMs() const noexcept;
     void clearHistory();
 
     std::vector<juce::RangedAudioParameter*> compareParams;   // every parameter except Bypass and Listen
@@ -86,6 +90,7 @@ private:
     bool applying = false;
     int lastGestureIndex = -1;
     juce::uint32 lastGestureEndMs = 0;
+    juce::uint32 (*testClock)() = nullptr;
 
     struct Biquad
     {
@@ -119,6 +124,10 @@ private:
     int dryPos = 0;
     juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix, sDelta, sSolo;
     std::atomic<bool> bypassSettled { false };   // the output is the bypassed input in full (the fade to Bypass is over)
+    std::atomic<bool> audioSeen { false };       // a block has been processed since the last full reset
+    std::atomic<bool> resetPending { false };    // a reset() left to the next block (see reset())
+    std::atomic<juce::uint32> lastBlockMs { 0 }; // when the last block ended (nowMs())
+    juce::uint32 stoppedAfterMs = 500;           // a pause this long or longer between two blocks: the audio had stopped
     int agHold = 0;   // samples left during which the auto-gain measurement stays frozen (Listen: Harmonics)
 
     // auto gain: slow K-weighted loudness match of the output to the dry input (same as Tamer)
