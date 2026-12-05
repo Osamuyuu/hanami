@@ -20,6 +20,7 @@ constexpr float kHarmMaxGrDb = 20.0f;
 constexpr float kH2 = 0.05f, kH3 = 0.03f, kH4 = 0.02f, kH5 = 0.005f;
 
 constexpr double kEnvReleaseS = 0.1;   // peak follower that normalises the harmonic shaper
+constexpr double kRampS = 0.02;        // Harmonics amount 0 <-> 100 % and harmonics-only on / off glide over this long
 constexpr double kDcHz = 10.0;         // DC blocker on the generated harmonics
 
 /** Output level (dB) of the static curve for an input level (dB): soft knee of kneeDb, 0 = hard knee. */
@@ -53,6 +54,11 @@ public:
     void reset() noexcept;
     void setParams (float threshDb, float ratio, float kneeDb, float attackMs, float releaseMs) noexcept;
 
+    /** Multiplier on the generated harmonics (1 = the amounts above, 0 = none). Glides to the new value. */
+    void setHarmonicAmount (float amount) noexcept { amtTarget = juce::jlimit (0.0f, 2.0f, amount); }
+    /** Leave out the compressed signal and keep only the generated harmonics (Listen: Harmonics). Glides. */
+    void setHarmonicsOnly (bool on) noexcept { soloTarget = on ? 1.0f : 0.0f; }
+
     /** In place. Returns the largest gain reduction (dB) reached in the block. */
     float process (float* const* channels, int numChannels, int numSamples) noexcept;
 
@@ -66,6 +72,7 @@ private:
     float thresh = -18.0f, ratio = 4.0f, knee = kDefaultKneeDb, attackMs = 10.0f, releaseMs = 100.0f;
     float aA = 0.0f, aR = 0.0f, envRel = 0.0f;
     float gr = 0.0f;
+    float amt = 1.0f, amtTarget = 1.0f, solo = 0.0f, soloTarget = 0.0f, rampStep = 0.0f;
     float env[kMaxChannels] {};
     double dcX[kMaxChannels] {}, dcY[kMaxChannels] {}, dcR = 0.0;
 };

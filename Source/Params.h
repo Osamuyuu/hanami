@@ -16,6 +16,8 @@ namespace pid
     inline const juce::String bypass   { "bypass" };
     inline const juce::String knee     { "knee" };     // added in 1.1
     inline const juce::String mix      { "mix" };      // added in 1.1
+    inline const juce::String harm     { "harm" };     // added in 1.2
+    inline const juce::String listen   { "listen" };   // added in 1.2 (monitoring only: not automatable, not saved)
 }
 
 /** Ratio buttons: 1.5:1, 2:1, 4:1, 8:1 (parameter index 0..3). */
@@ -28,6 +30,14 @@ inline float ratioForIndex (int i) noexcept
 inline juce::StringArray ratioNames() { return { "1.5:1", "2:1", "4:1", "8:1" }; }
 
 constexpr float kThreshMin = -80.0f, kThreshMax = 6.0f;
+
+/** Listen: what goes to the output (parameter index 0..2). */
+enum class Listen { off = 0, delta = 1, harmonics = 2 };
+inline juce::StringArray listenNames() { return { "Off", "Delta", "Harmonics" }; }
+
+/** Text typed into a value box -> the number in it. Takes "1,5" as 1.5 and the typographic minus as "-".
+    False (and no value) when there is no number in the text at all. */
+bool parseNumber (const juce::String& text, float& value);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

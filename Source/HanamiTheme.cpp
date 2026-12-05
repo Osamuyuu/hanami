@@ -171,6 +171,31 @@ ThemeId ThemeManager::loadSaved()
 ThemeManager::ThemeManager()
 {
     gTheme = (int) loadSaved();
+    noteFile();
+}
+
+void ThemeManager::noteFile()
+{
+    const auto file = getSettingsFile();
+    fileTime = file.getLastModificationTime().toMilliseconds();
+    fileSize = file.existsAsFile() ? file.getSize() : -1;
+}
+
+void ThemeManager::syncWithFile()
+{
+    const auto file = getSettingsFile();
+    const auto t = file.getLastModificationTime().toMilliseconds();
+    const auto size = file.existsAsFile() ? file.getSize() : -1;
+    if (t == fileTime && size == fileSize)
+        return;
+    fileTime = t;
+    fileSize = size;
+    const auto saved = loadSaved();
+    if (saved != currentTheme())
+    {
+        gTheme = (int) saved;
+        sendSynchronousChangeMessage();
+    }
 }
 
 void ThemeManager::setTheme (ThemeId id)
@@ -181,6 +206,7 @@ void ThemeManager::setTheme (ThemeId id)
         props.setValue ("theme", themeName (id));
         props.saveIfNeeded();
     }
+    noteFile();
     sendSynchronousChangeMessage();
 }
 

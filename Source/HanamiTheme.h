@@ -41,12 +41,17 @@ public:
     ThemeManager();
 
     void setTheme (ThemeId);
+    /** Picks up a theme saved by another copy of the plug-in (cheap: looks at the file's time and size first). */
+    void syncWithFile();
 
     static ThemeId loadSaved();
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    void noteFile();
+    juce::int64 fileTime = 0, fileSize = -1;
+
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)
 };
 

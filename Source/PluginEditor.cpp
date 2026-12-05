@@ -66,18 +66,15 @@ HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::S
     attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (state, paramID, slider);
     slider.setDoubleClickReturnValue (true, param->convertFrom0to1 (param->getDefaultValue()));
     slider.onValueChange = [this] { refreshValue(); };
+    slider.onDragStart = [this] { dragging = true; };
+    slider.onDragEnd = [this] { dragging = false; };
 
     valueLabel.setJustificationType (juce::Justification::centred);
     valueLabel.setFont (uiFont (15.0f, true));
     valueLabel.setMinimumHorizontalScale (1.0f);   // never squeezed sideways
     valueLabel.setEditable (false, true, false);
-    valueLabel.onTextChange = [this]
-    {
-        param->beginChangeGesture();
-        param->setValueNotifyingHost (param->getValueForText (valueLabel.getText()));
-        param->endChangeGesture();
-        refreshValue();
-    };
+    valueLabel.onTextChange = [this] { valueTyped(); };
+    valueLabel.onEditorHide = [this] { refreshValue(); };   // the value may have moved while the box was open
     addAndMakeVisible (valueLabel);
 
     nameLabel.setText (title, juce::dontSendNotification);
@@ -90,9 +87,32 @@ HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::S
     refreshValue();
 }
 
+HanamiKnob::~HanamiKnob()
+{
+    // the window was closed while the knob was held: finish the gesture, or the host keeps the parameter "touched"
+    if (dragging)
+        param->endChangeGesture();
+}
+
 void HanamiKnob::refreshValue()
 {
+    if (valueLabel.isBeingEdited())   // setText() would close the box and throw away what is being typed
+        return;
     valueLabel.setText (param->getCurrentValueAsText(), juce::dontSendNotification);
+}
+
+void HanamiKnob::valueTyped()
+{
+    // an empty box or text without a number (clicking away to cancel) leaves the value alone
+    float typed = 0.0f;
+    const auto text = valueLabel.getText();
+    if (parseNumber (text, typed))
+    {
+        param->beginChangeGesture();
+        param->setValueNotifyingHost (param->getValueForText (text));
+        param->endChangeGesture();
+    }
+    refreshValue();
 }
 
 void HanamiKnob::applyThemeColours()
@@ -104,11 +124,20 @@ void HanamiKnob::applyThemeColours()
 
 void HanamiKnob::resized()
 {
+    // value box, knob and name stay together as one group in the middle of the cell, and the text grows
+    // with the knob (15 px at the smallest window, up to 21 px)
     auto r = getLocalBounds();
-    valueLabel.setBounds (r.removeFromTop (27).withSizeKeepingCentre (juce::jmin (r.getWidth() - 12, 100), 25));
-    nameLabel.setBounds (r.removeFromBottom (24));
-    const int d = juce::jmax (20, juce::jmin (r.getWidth(), r.getHeight()) - 4);
-    slider.setBounds (r.withSizeKeepingCentre (d, d));
+    const float scale = juce::jlimit (1.0f, 1.4f, (float) juce::jmin (r.getWidth(), r.getHeight() - 51) / 120.0f);
+    const int valueH = juce::roundToInt (27.0f * scale), nameH = juce::roundToInt (24.0f * scale);
+    const int d = juce::jmax (20, juce::jmin (r.getWidth(), r.getHeight() - valueH - nameH) - 4);
+    const auto font = uiFont (15.0f * scale, true);
+    valueLabel.setFont (font);
+    nameLabel.setFont (font);
+
+    auto group = r.withSizeKeepingCentre (r.getWidth(), valueH + d + 4 + nameH);
+    valueLabel.setBounds (group.removeFromTop (valueH).withSizeKeepingCentre (juce::jmin (r.getWidth() - 8, juce::roundToInt (100.0f * scale)), valueH - 2));
+    nameLabel.setBounds (group.removeFromBottom (nameH));
+    slider.setBounds (group.withSizeKeepingCentre (d, d));
 }
 
 //==============================================================================
@@ -127,6 +156,21 @@ GraphView::GraphView (HanamiAudioProcessor& p) : proc (p)
     inH.fill (-120.0f);
     outH.fill (-120.0f);
     grH.fill (0.0f);
+}
+
+GraphView::~GraphView()
+{
+    if (dragging)   // the window was closed with the threshold line held
+        threshP->endChangeGesture();
+}
+
+void GraphView::setBypassed (bool b)
+{
+    if (bypassed != b)
+    {
+        bypassed = b;
+        repaint();
+    }
 }
 
 void GraphView::push (float inDb, float outDb, float grDb)
@@ -230,9 +274,10 @@ void GraphView::paint (juce::Graphics& g)
         }
         fill.lineTo (plot.getRight(), plot.getY());
         fill.closeSubPath();
-        g.setColour (p.grFill);
+        // bypassed: the compressor still runs (so switching back is seamless) but is not heard: shown faintly
+        g.setColour (p.grFill.withMultipliedAlpha (bypassed ? 0.3f : 1.0f));
         g.fillPath (fill);
-        g.setColour (p.gr);
+        g.setColour (p.gr.withMultipliedAlpha (bypassed ? 0.3f : 1.0f));
         g.strokePath (line, juce::PathStrokeType (1.6f));
     }
     // threshold readout, above the line (below it when the line is at the very top)
@@ -260,7 +305,7 @@ void GraphView::paint (juce::Graphics& g)
     const auto grBox = juce::Rectangle<float> (plot.getRight() - grW - 6.0f, plot.getY() + 6.0f, grW, 26.0f);
     readoutBox (g, grBox);
     g.setFont (grFont);
-    g.setColour (p.grText);
+    g.setColour (p.grText.withMultipliedAlpha (bypassed ? 0.4f : 1.0f));
     g.drawText ("GR " + (now >= 0.05f ? "-" + juce::String (now, 1) : juce::String ("0.0")) + " dB",
                 grBox.reduced (9.0f, 0.0f), juce::Justification::centredRight, false);
 }
@@ -287,14 +332,32 @@ void GraphView::mouseDown (const juce::MouseEvent& e)
     if (nearThreshold (e.position))
     {
         dragging = true;
+        dragDb = threshP->convertFrom0to1 (threshP->getValue());
+        dragY = e.position.y;
         threshP->beginChangeGesture();
     }
 }
 
+// The line moves by as much as the mouse does from where it was grabbed (it does not jump to the pointer);
+// with Shift held it moves a tenth as far.
 void GraphView::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragging)
-        threshP->setValueNotifyingHost (threshP->convertTo0to1 (juce::jlimit (kThreshMin, kThreshMax, dbForY (e.position.y))));
+    if (! dragging)
+        return;
+    const float moved = dbForY (e.position.y) - dbForY (dragY);
+    dragY = e.position.y;
+    dragDb = juce::jlimit (kThreshMin, kThreshMax, dragDb + moved * (e.mods.isShiftDown() ? 0.1f : 1.0f));
+    threshP->setValueNotifyingHost (threshP->convertTo0to1 (dragDb));
+}
+
+void GraphView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (nearThreshold (e.position))
+    {
+        threshP->beginChangeGesture();
+        threshP->setValueNotifyingHost (threshP->getDefaultValue());
+        threshP->endChangeGesture();
+    }
 }
 
 void GraphView::mouseUp (const juce::MouseEvent&)
@@ -305,10 +368,24 @@ void GraphView::mouseUp (const juce::MouseEvent&)
 }
 
 //==============================================================================
-void MeterView::setValues (const float* inDb, const float* outDb, float grDb, bool isStereo, float dt)
+juce::String signedDbText (float db)
+{
+    const float r = std::round (db * 10.0f) / 10.0f;
+    return (r >= 0.0f ? "+" : "") + juce::String (r == 0.0f ? 0.0f : r, 1) + " dB";
+}
+
+void MeterView::setBypassed (bool b)
+{
+    if (bypassed != b)
+    {
+        bypassed = b;
+        repaint();
+    }
+}
+
+void MeterView::setValues (const float* inDb, const float* outDb, float grDb, bool isStereo, float dt, double now)
 {
     stereo = isStereo;
-    const double now = juce::Time::getMillisecondCounterHiRes();
     for (int c = 0; c < 2; ++c)
     {
         in[c] = juce::jmax (inDb[c], in[c] - 24.0f * dt);
@@ -370,7 +447,7 @@ void MeterView::paint (juce::Graphics& g)
         auto c = juce::Rectangle<float> (r.getX() + colW, r.getY(), colW, r.getHeight()).reduced (10.0f, 0.0f);
         g.setColour (p.meterWell);
         g.fillRoundedRectangle (c, 2.0f);
-        g.setColour (p.gr);
+        g.setColour (p.gr.withMultipliedAlpha (bypassed ? 0.3f : 1.0f));
         g.fillRoundedRectangle (c.withHeight (c.getHeight() * juce::jlimit (0.0f, 1.0f, gr / 24.0f)), 2.0f);
     }
 
@@ -381,9 +458,13 @@ void MeterView::paint (juce::Graphics& g)
         g.drawText (s, juce::Rectangle<float> (top.getX() + colW * (float) col - 6.0f, top.getY(), colW + 12.0f, top.getHeight()),
                     juce::Justification::centred);
     };
-    auto dbText = [] (float v) { return v <= -99.0f ? juce::String ("-inf") : juce::String (v, 1); };
+    auto dbText = [] (float v)
+    {
+        const float r = std::round (v * 10.0f) / 10.0f;   // "-0.0" is never shown
+        return v <= -99.0f ? juce::String ("-inf") : juce::String (r == 0.0f ? 0.0f : r, 1);
+    };
     readout (0, dbText (inHold), inHold > 0.0f ? p.meterClip : p.text);
-    readout (1, grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), p.grText);
+    readout (1, grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), p.grText.withMultipliedAlpha (bypassed ? 0.4f : 1.0f));
     readout (2, dbText (outHold), outHold > 0.0f ? p.meterClip : p.text);
 
     g.setFont (uiFont (12.5f, true));
@@ -401,6 +482,7 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
       kneeKnob (p.apvts, pid::knee, "Knee"),
       attackKnob (p.apvts, pid::attack, "Attack"),
       releaseKnob (p.apvts, pid::release, "Release"),
+      harmKnob (p.apvts, pid::harm, "Harmonics"),
       mixKnob (p.apvts, pid::mix, "Mix"),
       gainKnob (p.apvts, pid::gain, "Gain"),
       graph (p)
@@ -410,9 +492,50 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     gearButton.onClick = [this] { showSettingsMenu(); };
     addAndMakeVisible (gearButton);
 
-    for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
+    for (auto* k : knobs)
         addAndMakeVisible (*k);
     gainKnob.getSlider().getProperties().set ("bipolar", true);
+    harmKnob.getSlider().setTooltip ("Amount of harmonics. 100 % = 5 / 3 / 2 / 0.5 % (2nd to 5th) at 12 dB of gain reduction, 0 % = none");
+
+    // compare row
+    for (int i = 0; i < 2; ++i)
+    {
+        auto& b = slotButtons[i];
+        b.setButtonText (i == 0 ? "A" : "B");
+        b.setTooltip ("Two settings to switch between while listening. B starts as a copy of A. Bypass and Listen stay as they are");
+        b.onClick = [this, i] { proc.setActiveSlot (i); syncButtons(); };
+        addAndMakeVisible (b);
+    }
+    copyButton.setTooltip ("Copy the current settings to the other slot");
+    copyButton.onClick = [this] { proc.copyActiveSlotToOther(); };
+    undoButton.setTooltip ("Undo the last change to the settings");
+    undoButton.onClick = [this] { proc.undo(); syncButtons(); };
+    redoButton.setTooltip ("Redo the change that was undone");
+    redoButton.onClick = [this] { proc.redo(); syncButtons(); };
+    for (auto* b : { &copyButton, &undoButton, &redoButton })
+        addAndMakeVisible (*b);
+
+    listenLabel.setText ("Listen", juce::dontSendNotification);
+    listenLabel.setFont (uiFont (15.0f, true));
+    listenLabel.setMinimumHorizontalScale (1.0f);
+    listenLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (listenLabel);
+    const auto listenText = listenNames();
+    const char* listenTips[] = { "Normal output",
+                                 "Hear only what Hanami changes: the output minus the input (with Auto Gain on, its gain counts as a change)",
+                                 "Hear only the harmonics Hanami adds. Not saved with the project: it always opens Off" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = listenButtons[i];
+        b.setButtonText (listenText[i]);
+        b.setTooltip (listenTips[i]);
+        b.onClick = [this, i] { setListen (i); };
+        addAndMakeVisible (b);
+    }
+    bypassButton.setClickingTogglesState (true);
+    bypassButton.setTooltip ("The input straight through, delayed by the plug-in latency (the plug-in's Bypass parameter)");
+    bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::bypass, bypassButton);
+    addAndMakeVisible (bypassButton);
 
     const auto names = ratioNames();
     for (int i = 0; i < kNumRatios; ++i)
@@ -443,13 +566,15 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
 
     applyThemeColours();
     theme->addChangeListener (this);
-    addMouseListener (this, true);   // begin a new undo transaction on every click
 
+    // setResizeLimits() already sizes the window (to the minimum) and so runs resized(), which stores the size
+    // in the processor: read the saved size first, or every window would open at the minimum
+    const int savedW = proc.uiWidth, savedH = proc.uiHeight;
     setResizable (true, true);
-    setResizeLimits (820, 520, 1600, 1000);
-    setSize (juce::jlimit (820, 1600, proc.uiWidth), juce::jlimit (520, 1000, proc.uiHeight));
+    setResizeLimits (kMinWidth, kMinHeight, kMaxWidth, kMaxHeight);
+    setSize (juce::jlimit (kMinWidth, kMaxWidth, savedW), juce::jlimit (kMinHeight, kMaxHeight, savedH));
 
-    syncRatioButtons();
+    syncButtons();
     startTimerHz (60);
 }
 
@@ -457,13 +582,16 @@ HanamiAudioProcessorEditor::~HanamiAudioProcessorEditor()
 {
     stopTimer();
     theme->removeChangeListener (this);
-    removeMouseListener (this);
     setLookAndFeel (nullptr);
 }
 
-void HanamiAudioProcessorEditor::mouseDown (const juce::MouseEvent&)
+void HanamiAudioProcessorEditor::setListen (int index)
 {
-    proc.undoManager.beginNewTransaction();
+    auto* prm = proc.apvts.getParameter (pid::listen);
+    prm->beginChangeGesture();
+    prm->setValueNotifyingHost (prm->convertTo0to1 ((float) index));
+    prm->endChangeGesture();
+    syncButtons();
 }
 
 void HanamiAudioProcessorEditor::setRatio (int index)
@@ -472,16 +600,43 @@ void HanamiAudioProcessorEditor::setRatio (int index)
     prm->beginChangeGesture();
     prm->setValueNotifyingHost (prm->convertTo0to1 ((float) index));
     prm->endChangeGesture();
-    syncRatioButtons();
+    syncButtons();
 }
 
-void HanamiAudioProcessorEditor::syncRatioButtons()
+// Everything on the buttons that follows the processor: ratio, A / B, Undo / Redo, Listen, Bypass.
+void HanamiAudioProcessorEditor::syncButtons()
 {
-    auto* prm = proc.apvts.getParameter (pid::ratio);
-    const int idx = juce::roundToInt (prm->convertFrom0to1 (prm->getValue()));
+    auto lit = [] (juce::Button& b, bool on)
+    {
+        if (b.getToggleState() != on)
+            b.setToggleState (on, juce::dontSendNotification);
+    };
+    auto index = [this] (const juce::String& id)
+    {
+        auto* prm = proc.apvts.getParameter (id);
+        return juce::roundToInt (prm->convertFrom0to1 (prm->getValue()));
+    };
+
+    const int ratio = index (pid::ratio);
     for (int i = 0; i < kNumRatios; ++i)
-        if (ratioButtons[i].getToggleState() != (i == idx))
-            ratioButtons[i].setToggleState (i == idx, juce::dontSendNotification);
+        lit (ratioButtons[i], i == ratio);
+
+    const int slot = proc.getActiveSlot();
+    for (int i = 0; i < 2; ++i)
+        lit (slotButtons[i], i == slot);
+    const juce::String copyText = slot == 0 ? "Copy to B" : "Copy to A";
+    if (copyButton.getButtonText() != copyText)
+        copyButton.setButtonText (copyText);
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
+
+    const int listen = index (pid::listen);
+    for (int i = 0; i < 3; ++i)
+        lit (listenButtons[i], i == listen);
+
+    const bool bypassed = bypassButton.getToggleState();
+    graph.setBypassed (bypassed);
+    meters.setBypassed (bypassed);
 }
 
 void HanamiAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -498,15 +653,20 @@ void HanamiAudioProcessorEditor::applyTheme()
 
 void HanamiAudioProcessorEditor::applyThemeColours()
 {
-    for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
+    for (auto* k : knobs)
         k->applyThemeColours();
+    // Bypass, and Listen while it is not Off, light up in the warning colour: what is heard is not the mix
+    for (auto* b : { &bypassButton, &listenButtons[1], &listenButtons[2] })
+        b->setColour (juce::TextButton::buttonOnColourId, pal().bypassOn);
+    listenLabel.setColour (juce::Label::textColourId, pal().textDim);
     autoGainValue.setColour (juce::Label::textColourId, autoGainButton.getToggleState() ? pal().accentText : pal().textDim);
 }
 
-juce::PopupMenu HanamiAudioProcessorEditor::createSettingsMenu() const
+juce::PopupMenu HanamiAudioProcessorEditor::createSettingsMenu()
 {
     const auto cur = currentTheme();
     juce::PopupMenu m;
+    m.setLookAndFeel (&lnf);   // the menu is a window of its own: without this it comes up in JUCE's default colours and font
     m.addSectionHeader ("Theme");
     m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
     m.addItem (2, "Dark", true, cur == ThemeId::Dark);
@@ -534,10 +694,14 @@ void HanamiAudioProcessorEditor::showSettingsMenu()
 
 void HanamiAudioProcessorEditor::timerCallback()
 {
+    tick (juce::Time::getMillisecondCounterHiRes());
+}
+
+void HanamiAudioProcessorEditor::tick (double now)
+{
     // Hosts hand audio over in bursts (Studio One with a large buffer: several blocks at once, then nothing for
     // tens of ms). Update the displays only when new audio arrived (meters fall by the time since the last
     // update) and repeat / hold the last values in between; with no audio for a while they fall normally.
-    const double now = juce::Time::getMillisecondCounterHiRes();
     const auto blocks = proc.blockCount.load();
     const bool fresh = blocks != lastBlocks;
     lastBlocks = blocks;
@@ -560,15 +724,19 @@ void HanamiAudioProcessorEditor::timerCallback()
         lastIn = juce::jmax (inDb[0], stereo ? inDb[1] : -120.0f);
         lastOut = juce::jmax (outDb[0], stereo ? outDb[1] : -120.0f);
         lastGr = gr;
-        meters.setValues (inDb, outDb, gr, stereo, dt);
+        meters.setValues (inDb, outDb, gr, stereo, dt, now);
     }
     graph.push (lastIn, lastOut, lastGr);   // one point per tick keeps the history scrolling in real time
-    syncRatioButtons();
+    syncButtons();
 
     const bool on = autoGainButton.getToggleState();
-    const float db = proc.autoGainDb.load();
-    autoGainValue.setText ((db >= 0.0f ? "+" : "") + juce::String (db, 1) + " dB", juce::dontSendNotification);
+    autoGainValue.setText (signedDbText (proc.autoGainDb.load()), juce::dontSendNotification);
     autoGainValue.setColour (juce::Label::textColourId, on ? pal().accentText : pal().textDim);
+
+    // about once a second: a theme picked in another copy of the plug-in that does not share this one's memory
+    // (the VST3 and the Audio Unit loaded into one host) reaches this window through the settings file
+    if (++ticks % 60 == 0)
+        theme->syncWithFile();
 }
 
 void HanamiAudioProcessorEditor::paint (juce::Graphics& g)
@@ -580,6 +748,7 @@ void HanamiAudioProcessorEditor::paint (juce::Graphics& g)
     g.fillRect (headerArea);
     g.setColour (p.line);
     g.drawHorizontalLine (headerArea.getBottom() - 1, 0.0f, (float) getWidth());
+    g.drawHorizontalLine (compareArea.getBottom() - 1, 0.0f, (float) getWidth());
 
     // loose petals drifting across the header, and two resting in the bottom corners
     const float W = (float) getWidth(), H = (float) getHeight(), hh = (float) headerArea.getHeight();
@@ -625,6 +794,26 @@ void HanamiAudioProcessorEditor::resized()
     headerArea = r.removeFromTop (54);
     gearButton.setBounds (headerArea.getRight() - 46, 13, 30, 28);
 
+    // compare row: A / B, copy, Undo / Redo, Listen on the left, Bypass on the right. Every button is as wide
+    // as its text needs at the 16 px button font.
+    compareArea = r.removeFromTop (38);
+    {
+        auto row = compareArea.reduced (16, 0).withTrimmedTop (3).withTrimmedBottom (5);
+        const auto font = uiFont (16.0f, true);
+        auto widthFor = [&font] (const juce::String& text) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, text)) + 28; };
+        auto place = [&row] (juce::Component& c, int w, int gapAfter) { c.setBounds (row.removeFromLeft (w)); row.removeFromLeft (gapAfter); };
+
+        bypassButton.setBounds (row.removeFromRight (widthFor ("Bypass")));
+        place (slotButtons[0], widthFor ("A") + 8, 4);
+        place (slotButtons[1], widthFor ("B") + 8, 4);
+        place (copyButton, widthFor ("Copy to B"), 18);
+        place (undoButton, widthFor ("Undo"), 4);
+        place (redoButton, widthFor ("Redo"), 12);
+        place (listenLabel, juce::roundToInt (juce::GlyphArrangement::getStringWidth (uiFont (15.0f, true), "Listen")) + 16, 2);
+        for (int i = 0; i < 3; ++i)
+            place (listenButtons[i], widthFor (listenNames()[i]), 4);
+    }
+
     r.reduce (16, 12);
     auto top = r.removeFromTop (juce::roundToInt ((float) r.getHeight() * 0.52f));
     meters.setBounds (top.removeFromRight (juce::jlimit (150, 220, r.getWidth() / 5)));
@@ -636,8 +825,8 @@ void HanamiAudioProcessorEditor::resized()
     auto ratioCol = bottom.removeFromRight (164);
     bottom.removeFromRight (16);
 
-    const int kw = bottom.getWidth() / 6;
-    for (auto* k : { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &mixKnob, &gainKnob })
+    const int kw = bottom.getWidth() / (int) knobs.size();
+    for (auto* k : knobs)
         k->setBounds (bottom.removeFromLeft (kw));
 
     ratioLabel.setBounds (ratioCol.removeFromTop (24));

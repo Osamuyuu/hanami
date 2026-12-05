@@ -1,6 +1,12 @@
 // Test host: loads the built VST3 through JUCE's VST3 hosting, sets parameters by name,
 // processes a WAV with fixed or random block sizes, writes a float WAV, optional state round trip.
 // usage: HanamiHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sidechain.wav]
+//        [--reset] [--at SAMPLE Name=Value ...] [--save-state FILE] [--load-state FILE]
+// --reset       processes the input once, calls reset() on the plug-in (what a host does between two renders),
+//               then processes it again and writes that second pass
+// --at          changes a parameter while processing, at the first block that starts at or after SAMPLE
+// --save-state  writes the plug-in state to FILE after processing; --load-state restores FILE before the
+//               parameters given on the command line are set, and lists every parameter value
 // --sc feeds sidechain.wav (mono or stereo, zero-padded / cut to the input length) to the plug-in's sidechain bus;
 // without it the sidechain bus (if the plug-in has one) is left switched off.
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -28,9 +34,11 @@ int main (int argc, char* argv[])
     for (int i = 4; i < argc; ++i)
         args.add (argv[i]);
     int block = 512;
-    bool randomBlocks = false, stateTest = false, stressQ = false;
-    String scPath;
+    bool randomBlocks = false, stateTest = false, stressQ = false, resetTest = false;
+    String scPath, saveStatePath, loadStatePath;
     StringPairArray params;
+    struct Timed { int pos; String name, value; bool done; };
+    std::vector<Timed> timed;
     for (int i = 4; i < argc; ++i)
     {
         const String a (argv[i]);
@@ -38,6 +46,15 @@ int main (int argc, char* argv[])
         else if (a == "--random")            randomBlocks = true;
         else if (a == "--state")             stateTest = true;
         else if (a == "--stressq")           stressQ = true;
+        else if (a == "--reset")             resetTest = true;
+        else if (a == "--save-state" && i + 1 < argc) saveStatePath = String (argv[++i]);
+        else if (a == "--load-state" && i + 1 < argc) loadStatePath = String (argv[++i]);
+        else if (a == "--at" && i + 2 < argc)
+        {
+            const int pos = String (argv[++i]).getIntValue();
+            const String kv (argv[++i]);
+            timed.push_back ({ pos, kv.upToFirstOccurrenceOf ("=", false, false), kv.fromFirstOccurrenceOf ("=", false, false), false });
+        }
         else if (a == "--sc" && i + 1 < argc) scPath = String (argv[++i]);
         else if (a.contains ("="))           params.set (a.upToFirstOccurrenceOf ("=", false, false),
                                                          a.fromFirstOccurrenceOf ("=", false, false));
@@ -109,16 +126,36 @@ int main (int argc, char* argv[])
     }
     const int nBuf = nCh + nSc;   // main input channels first, then the sidechain bus
 
+    if (loadStatePath.isNotEmpty())
+    {
+        MemoryBlock mb;
+        if (! File (loadStatePath).loadFileAsData (mb)) { say ("cannot read " + loadStatePath); return 8; }
+        inst->setStateInformation (mb.getData(), (int) mb.getSize());
+        say ("state loaded: " + String ((int) mb.getSize()) + " bytes");
+        for (auto* p : inst->getParameters())
+            say ("  loaded " + p->getName (100) + " = " + p->getCurrentValueAsText() + " | " + String (p->getValue(), 6));
+    }
+
+    auto setParam = [&] (const String& name, const String& v)
+    {
+        // "Name=@0.123" sets the normalised value directly (format independent, used by CI),
+        // "Name=Value" goes through the plug-in's own text parser
+        for (auto* p : inst->getParameters())
+            if (p->getName (100) == name)
+            {
+                p->setValueNotifyingHost (v.startsWithChar ('@') ? v.substring (1).getFloatValue() : p->getValueForText (v));
+                return p;
+            }
+        return (AudioProcessorParameter*) nullptr;
+    };
+
     say ("parameters: " + String (inst->getParameters().size()));
     for (auto* p : inst->getParameters())
     {
         const String name = p->getName (100);
         if (params.containsKey (name))
         {
-            // "Name=@0.123" sets the normalised value directly (format independent, used by CI),
-            // "Name=Value" goes through the plug-in's own text parser
-            const String v = params[name];
-            p->setValueNotifyingHost (v.startsWithChar ('@') ? v.substring (1).getFloatValue() : p->getValueForText (v));
+            setParam (name, params[name]);
             say ("  set " + name + " -> " + p->getCurrentValueAsText());
         }
     }
@@ -134,6 +171,7 @@ int main (int argc, char* argv[])
         inst->processBlock (silent, m);
         inst->prepareToPlay (sr, block);
     }
+    say ("tail: " + String (inst->getTailLengthSeconds(), 3) + " s");
     say ("latency: " + String (inst->getLatencySamples()) + " samples @ " + String (sr) + " Hz, "
          + String (nCh) + " ch, block " + String (block) + (randomBlocks ? " (random sizes)" : "")
          + (nSc > 0 ? ", sidechain " + String (nSc) + " ch" : String()));
@@ -147,8 +185,22 @@ int main (int argc, char* argv[])
             qParam = p;
     int blockCount = 0, qChanges = 0;
     const double t0 = Time::getMillisecondCounterHiRes();
+    for (int pass = 0; pass < (resetTest ? 2 : 1); ++pass)
+    {
+    if (pass == 1)
+    {
+        inst->reset();
+        say ("reset() called after the first pass");
+    }
+    rng.seed (1234);
     for (int pos = 0; pos < len;)
     {
+        for (auto& t : timed)
+            if (! t.done && pos >= t.pos)
+            {
+                t.done = true;
+                if (setParam (t.name, t.value) == nullptr) { say ("no parameter named " + t.name); return 9; }
+            }
         if (stressQ && qParam != nullptr && (blockCount++ % 7) == 0)
         {
             // hammer the background kernel rebuild while audio keeps running
@@ -169,7 +221,10 @@ int main (int argc, char* argv[])
             out.copyFrom (c, pos, buf, c, 0, n);
         pos += n;
     }
+    }
     const double ms = Time::getMillisecondCounterHiRes() - t0;
+    for (auto& t : timed)
+        if (! t.done) { say ("--at " + String (t.pos) + " is past the end of the input"); return 9; }
     say ("processed " + String (len / sr, 2) + " s in " + String (ms, 1) + " ms  (" + String (len / sr * 1000.0 / ms, 1)
          + "x realtime)" + (stressQ ? ", Q changed " + String (qChanges) + " times" : String()));
     int nonFinite = 0;
@@ -234,6 +289,14 @@ int main (int argc, char* argv[])
         }
     }
 
+    if (saveStatePath.isNotEmpty())
+    {
+        MemoryBlock mb;
+        inst->getStateInformation (mb);
+        File (saveStatePath).replaceWithData (mb.getData(), mb.getSize());
+        say ("state saved: " + String ((int) mb.getSize()) + " bytes");
+    }
+
     if (stateTest)
     {
         MemoryBlock mb;
@@ -246,6 +309,9 @@ int main (int argc, char* argv[])
         const auto& pb = inst2->getParameters();
         for (int i = 0; i < jmin (pa.size(), pb.size()); ++i)
         {
+            say ("  reloaded " + pb[i]->getName (100) + " = " + pb[i]->getCurrentValueAsText());
+            if (pa[i]->getName (100) == "Listen")   // a monitoring switch: deliberately not part of the state
+                continue;
             if (std::abs (pa[i]->getValue() - pb[i]->getValue()) > 1e-6f)
             {
                 ++mism;

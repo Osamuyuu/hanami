@@ -12,14 +12,19 @@ class HanamiKnob : public juce::Component
 {
 public:
     HanamiKnob (juce::AudioProcessorValueTreeState&, const juce::String& paramID, const juce::String& title);
+    ~HanamiKnob() override;
     void resized() override;
     void applyThemeColours();
     juce::Slider& getSlider() noexcept { return slider; }
+    juce::Label& getValueLabel() noexcept { return valueLabel; }
+    juce::Label& getNameLabel() noexcept { return nameLabel; }
 
 private:
     void refreshValue();
+    void valueTyped();
 
     juce::RangedAudioParameter* param = nullptr;
+    bool dragging = false;
     juce::Slider slider;
     juce::Label valueLabel, nameLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
@@ -39,8 +44,10 @@ class GraphView : public juce::Component
 {
 public:
     explicit GraphView (HanamiAudioProcessor&);
+    ~GraphView() override;
 
     void push (float inDb, float outDb, float grDb);
+    void setBypassed (bool);
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -48,6 +55,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
 
     // geometry hooks for the UI test
     float testYForDb (float db) const { return yForDb (db); }
@@ -68,14 +76,16 @@ private:
     std::array<float, kHistory> inH {}, outH {}, grH {};
     int head = 0;
     juce::Rectangle<float> plot, threshBox;
-    bool hoverThresh = false, dragging = false;
+    bool hoverThresh = false, dragging = false, bypassed = false;
+    float dragDb = 0.0f, dragY = 0.0f;   // the value being dragged (unsnapped) and the last mouse position
 };
 
 /** IN (L/R), GR, OUT (L/R) meters. */
 class MeterView : public juce::Component
 {
 public:
-    void setValues (const float* inDb, const float* outDb, float grDb, bool stereo, float dtSeconds);
+    void setValues (const float* inDb, const float* outDb, float grDb, bool stereo, float dtSeconds, double nowMs);
+    void setBypassed (bool);
     void paint (juce::Graphics&) override;
     float testIn (int c) const noexcept { return in[c]; }   // UI test
     float getGr() const noexcept { return gr; }
@@ -85,8 +95,11 @@ private:
     float in[2] { -100.0f, -100.0f }, out[2] { -100.0f, -100.0f }, gr = 0.0f;
     float inHold = -100.0f, outHold = -100.0f, grHold = 0.0f;
     double holdUntil[3] {};
-    bool stereo = true;
+    bool stereo = true, bypassed = false;
 };
+
+/** "+0.0 dB" style text; a value that rounds to zero never shows a minus sign. */
+juce::String signedDbText (float db);
 
 class HanamiAudioProcessorEditor : public juce::AudioProcessorEditor,
                                    private juce::Timer,
@@ -98,35 +111,62 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
-    void mouseDown (const juce::MouseEvent&) override;
 
-    // Gear-button menu. Public so the UI test can build and answer it without opening a window.
-    juce::PopupMenu createSettingsMenu() const;
+    // Gear-button menu. Public so the UI test can build and answer it.
+    juce::PopupMenu createSettingsMenu();
     void settingsMenuChosen (int result);
+    void showSettingsMenu();
+
+    static constexpr int kMinWidth = 820, kMinHeight = 556, kMaxWidth = 1600, kMaxHeight = 1036;
 
     // test hooks
     GraphView& getGraph() noexcept { return graph; }
+    HanamiKnob& getKnob (int i) noexcept { return *knobs[(size_t) i]; }   // Threshold, Knee, Attack, Release, Harmonics, Mix, Gain
+    HanamiKnob& getThreshKnob() noexcept { return threshKnob; }
     HanamiKnob& getKneeKnob() noexcept { return kneeKnob; }
+    HanamiKnob& getHarmKnob() noexcept { return harmKnob; }
     HanamiKnob& getMixKnob() noexcept { return mixKnob; }
     MeterView& getMeters() noexcept { return meters; }
     juce::TextButton& getRatioButton (int i) noexcept { return ratioButtons[i]; }
     juce::TextButton& getAutoGainButton() noexcept { return autoGainButton; }
+    juce::Label& getAutoGainValue() noexcept { return autoGainValue; }
+    juce::TextButton& getSlotButton (int i) noexcept { return slotButtons[i]; }
+    juce::TextButton& getCopyButton() noexcept { return copyButton; }
+    juce::TextButton& getUndoButton() noexcept { return undoButton; }
+    juce::TextButton& getRedoButton() noexcept { return redoButton; }
+    juce::TextButton& getListenButton (int i) noexcept { return listenButtons[i]; }
+    juce::TextButton& getBypassButton() noexcept { return bypassButton; }
+    juce::Label& getListenLabel() noexcept { return listenLabel; }
+    juce::TooltipWindow& getTooltipWindow() noexcept { return tooltips; }
+    /** The UI test drives the displays itself, with its own clock, instead of the 60 Hz timer (no waiting, and
+        nothing depends on how fast the machine is). */
+    void useManualClockForTesting() { stopTimer(); }
+    void tick (double nowMs);
 
 private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void applyTheme();
     void applyThemeColours();
-    void showSettingsMenu();
     void setRatio (int index);
-    void syncRatioButtons();
+    void setListen (int index);
+    void syncButtons();
 
     HanamiAudioProcessor& proc;
     juce::SharedResourcePointer<hanami::ThemeManager> theme;   // before lnf: loads the saved theme first
     hanami::HanamiLookAndFeel lnf;
 
     GearButton gearButton;
-    HanamiKnob threshKnob, kneeKnob, attackKnob, releaseKnob, mixKnob, gainKnob;
+    HanamiKnob threshKnob, kneeKnob, attackKnob, releaseKnob, harmKnob, mixKnob, gainKnob;
+    std::array<HanamiKnob*, 7> knobs { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &harmKnob, &mixKnob, &gainKnob };
+
+    // compare row, under the header
+    juce::TextButton slotButtons[2], copyButton, undoButton { "Undo" }, redoButton { "Redo" };
+    juce::Label listenLabel;
+    juce::TextButton listenButtons[3];
+    juce::TextButton bypassButton { "Bypass" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
+    juce::Rectangle<int> compareArea;
     juce::TextButton ratioButtons[hanami::kNumRatios];
     juce::Label ratioLabel;
     juce::TextButton autoGainButton { "Auto Gain" };
@@ -135,7 +175,9 @@ private:
 
     GraphView graph;
     MeterView meters;
+    juce::TooltipWindow tooltips { this, 600 };
     juce::Rectangle<int> headerArea;
+    int ticks = 0;
     double lastUpdateMs = 0.0, lastFreshMs = 0.0;
     juce::uint32 lastBlocks = 0;
     float lastIn = -120.0f, lastOut = -120.0f, lastGr = 0.0f;   // repeated on the graph between audio bursts

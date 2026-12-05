@@ -6,14 +6,16 @@
 #include "HanamiDsp.h"
 #include "Params.h"
 
-class HanamiAudioProcessor : public juce::AudioProcessor
+class HanamiAudioProcessor : public juce::AudioProcessor,
+                             private juce::AudioProcessorParameter::Listener
 {
 public:
     HanamiAudioProcessor();
-    ~HanamiAudioProcessor() override = default;
+    ~HanamiAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
+    void reset() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -25,7 +27,9 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    // the harmonic shaper follows the signal's peak with a 100 ms release, so a little of it still comes out
+    // after the input has stopped (tests/check_hanami.py, section 10, measures how long)
+    double getTailLengthSeconds() const override { return 1.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -37,16 +41,52 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
     juce::AudioProcessorParameter* getBypassParameter() const override;
 
-    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
+
+    //==============================================================================
+    // Undo / Redo and the A / B slots (message thread). Both work on the sound settings only: Bypass and
+    // Listen are monitoring switches and are left alone. An undo step is taken whenever a control starts
+    // being moved (parameter gesture), so automation played by the host never adds to the history.
+    bool canUndo() const;
+    bool canRedo() const;
+    void undo();
+    void redo();
+    int getActiveSlot() const;
+    void setActiveSlot (int slot);      // 0 = A, 1 = B; an empty slot starts as a copy of the current settings
+    void copyActiveSlotToOther();
+    int getHistorySizeForTesting() const;
 
     // for the editor: peaks / largest gain reduction since the editor last read them
     std::atomic<float> inPeak[2] {}, outPeak[2] {}, grPeak { 0.0f };
     std::atomic<float> autoGainDb { 0.0f };   // current auto-gain amount (estimated even while it is off)
     std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its displays on new audio
-    int uiWidth = 920, uiHeight = 560;
+    int uiWidth = 920, uiHeight = 596;
 
 private:
+    struct Settings
+    {
+        std::vector<float> values;   // normalised, in the order of compareParams
+        int slot = 0;
+        bool sameAs (const Settings&) const noexcept;
+    };
+
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int parameterIndex, bool gestureIsStarting) override;
+    Settings captureSettings() const;
+    void applySettings (const Settings&);
+    void markUndoStep();
+    void clearHistory();
+
+    std::vector<juce::RangedAudioParameter*> compareParams;   // every parameter except Bypass and Listen
+    juce::CriticalSection compareLock;                        // the host may save the state from another thread
+    std::vector<Settings> undoStack, redoStack;
+    Settings lastApplied;                                      // what the last Undo / Redo left: Redo is offered only while it still holds
+    std::vector<float> slotValues[2];                          // empty = never used
+    int activeSlot = 0;
+    bool applying = false;
+    int lastGestureIndex = -1;
+    juce::uint32 lastGestureEndMs = 0;
+
     struct Biquad
     {
         double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
@@ -76,7 +116,8 @@ private:
 
     juce::AudioBuffer<float> dryRing, dryNow;   // the input delayed by the oversampling latency
     int dryPos = 0;
-    juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix;
+    juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix, sDelta, sSolo;
+    int agHold = 0;   // samples left during which the auto-gain measurement stays frozen (Listen: Harmonics)
 
     // auto gain: slow K-weighted loudness match of the output to the dry input (same as Tamer)
     Biquad shelfD[2], hpD[2], shelfW[2], hpW[2];
@@ -93,6 +134,8 @@ private:
     std::atomic<float>* rawBypass = nullptr;
     std::atomic<float>* rawKnee = nullptr;
     std::atomic<float>* rawMix = nullptr;
+    std::atomic<float>* rawHarm = nullptr;
+    std::atomic<float>* rawListen = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HanamiAudioProcessor)
 };

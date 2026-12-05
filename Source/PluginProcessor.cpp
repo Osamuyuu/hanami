@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <cstring>
+
 using namespace hanami;
 
 namespace
@@ -10,6 +12,21 @@ namespace
     constexpr double kAgGateLufs = -60.0;
     constexpr double kAgMaxDb = 24.0;
     constexpr double kPi = 3.14159265358979323846;
+
+    // A sample far beyond anything a mix holds (+30 dBFS) is cut to this before the compressor and the loudness
+    // measurement: the harmonic shaper's peak follower would otherwise carry it for seconds. The dry path
+    // (Bypass, the dry side of Mix) is not limited.
+    constexpr float kWetLimit = 32.0f;
+    constexpr int kMaxUndoSteps = 100;
+    constexpr juce::uint32 kSameGestureMs = 400;   // mouse-wheel notches on one control this close together are one undo step
+
+    // Inf and NaN (written out by bit pattern so no compiler option can optimise the test away)
+    inline bool isFiniteSample (float v) noexcept
+    {
+        juce::uint32 u;
+        std::memcpy (&u, &v, sizeof (u));
+        return (u & 0x7f800000u) != 0x7f800000u;
+    }
 
     void storeMax (std::atomic<float>& slot, float v) noexcept
     {
@@ -22,7 +39,7 @@ HanamiAudioProcessor::HanamiAudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, &undoManager, "HANAMI", createParameterLayout())
+      apvts (*this, nullptr, "HANAMI", createParameterLayout())
 {
     rawThresh  = apvts.getRawParameterValue (pid::thresh);
     rawRatio   = apvts.getRawParameterValue (pid::ratio);
@@ -33,6 +50,22 @@ HanamiAudioProcessor::HanamiAudioProcessor()
     rawBypass  = apvts.getRawParameterValue (pid::bypass);
     rawKnee    = apvts.getRawParameterValue (pid::knee);
     rawMix     = apvts.getRawParameterValue (pid::mix);
+    rawHarm    = apvts.getRawParameterValue (pid::harm);
+    rawListen  = apvts.getRawParameterValue (pid::listen);
+
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (rp->paramID != pid::bypass && rp->paramID != pid::listen)
+            {
+                compareParams.push_back (rp);
+                rp->addListener (this);
+            }
+}
+
+HanamiAudioProcessor::~HanamiAudioProcessor()
+{
+    for (auto* rp : compareParams)
+        rp->removeListener (this);
 }
 
 bool HanamiAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -64,23 +97,16 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     setLatencySamples (latency);
 
     comp.prepare (sampleRate * (double) (1 << kOversamplingFactorLog2), numCh);
-    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
-                    rawAttack->load(), rawRelease->load());
 
     dryRing.setSize (numCh, juce::jmax (1, latency));
-    dryRing.clear();
     dryNow.setSize (numCh, maxBlock);
-    dryNow.clear();
-    dryPos = 0;
 
     sGain.reset (sampleRate, 0.02);
     sBypass.reset (sampleRate, 0.02);
     sAuto.reset (sampleRate, 0.05);
     sMix.reset (sampleRate, 0.02);
-    sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
-    sBypass.setCurrentAndTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
-    sAuto.setCurrentAndTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
-    sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
+    sDelta.reset (sampleRate, 0.02);
+    sSolo.reset (sampleRate, 0.02);
 
     // K-weighting: RBJ high shelf +4 dB @ 1.5 kHz (Q 0.7071) and high pass 38 Hz (Q 0.5)
     Biquad shelf, hp;
@@ -109,6 +135,37 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         hpD[c] = hpW[c] = hp;
     }
     agA = 1.0 - std::exp (-(double) kAgBlock / (sampleRate * kAgTauS));
+    reset();
+}
+
+// Everything that remembers earlier audio starts again from silence and from the current settings.
+// Hosts call this between two renders (VST3 setProcessing (false), Audio Unit Reset) without prepareToPlay().
+void HanamiAudioProcessor::reset()
+{
+    if (oversampling == nullptr)
+        return;
+
+    oversampling->reset();
+    osDelay.clear();
+    osDelayPos = 0;
+    dryRing.clear();
+    dryNow.clear();
+    dryPos = 0;
+
+    const int listen = juce::roundToInt (rawListen->load());
+    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
+                    rawAttack->load(), rawRelease->load());
+    comp.setHarmonicAmount (rawHarm->load() / 100.0f);
+    comp.setHarmonicsOnly (listen == (int) Listen::harmonics);
+    comp.reset();
+
+    sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
+    sBypass.setCurrentAndTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
+    sAuto.setCurrentAndTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
+    sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
+    sDelta.setCurrentAndTargetValue (listen == (int) Listen::delta ? 1.0f : 0.0f);
+    sSolo.setCurrentAndTargetValue (listen == (int) Listen::harmonics ? 1.0f : 0.0f);
+    agHold = 0;
     resetAutoGain();
 }
 
@@ -157,8 +214,23 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     if (n <= 0 || nCh <= 0 || oversampling == nullptr)
         return;
 
+    // Inf / NaN in the input (a broken plug-in upstream) would stay in the filters and followers for good
+    // and come out as NaN even with Bypass on: such a sample is treated as silence
+    for (int c = 0; c < nCh; ++c)
+    {
+        float* x = buffer.getWritePointer (c);
+        for (int i = 0; i < n; ++i)
+            if (! isFiniteSample (x[i]))
+                x[i] = 0.0f;
+    }
+
+    const int listen = juce::roundToInt (rawListen->load());
     comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
                     rawAttack->load(), rawRelease->load());
+    comp.setHarmonicAmount (rawHarm->load() / 100.0f);
+    comp.setHarmonicsOnly (listen == (int) Listen::harmonics);
+    sDelta.setTargetValue (listen == (int) Listen::delta ? 1.0f : 0.0f);
+    sSolo.setTargetValue (listen == (int) Listen::harmonics ? 1.0f : 0.0f);
     sMix.setTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
     sGain.setTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
     sBypass.setTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
@@ -204,6 +276,8 @@ void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int s
         dryPos = (dryPos + n) % ringLen;
 
     // 2) compressor + harmonics at 4x the sample rate, in place
+    for (int c = 0; c < nCh; ++c)
+        juce::FloatVectorOperations::clip (buffer.getWritePointer (c, start), buffer.getReadPointer (c, start), -kWetLimit, kWetLimit, n);
     juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) nCh, (size_t) start, (size_t) n);
     auto up = oversampling->processSamplesUp (juce::dsp::AudioBlock<const float> (block));
     float* chans[kMaxChannels] = { up.getChannelPointer (0), nCh > 1 ? up.getChannelPointer (1) : nullptr };
@@ -230,35 +304,54 @@ void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int s
     }
     oversampling->processSamplesDown (block);
 
-    // 3) auto gain on the compressed signal, dry/wet mix, output gain, bypass (the dry path is latency-compensated)
+    // 3) auto gain on the compressed signal, dry/wet mix, output gain, Listen, bypass (the dry path is latency-compensated)
     for (int i = 0; i < n; ++i)
     {
         const float gain = sGain.getNextValue();
         const float byp = sBypass.getNextValue();
         const float autoBlend = sAuto.getNextValue();
         const float mix = sMix.getNextValue();
+        const float delta = sDelta.getNextValue();   // Listen Delta: 1 = the dry signal taken out of the output
+        const float solo = sSolo.getNextValue();     // Listen Harmonics: 1 = harmonics only (the compressor leaves out the rest)
+
+        // While only the harmonics are heard the wet signal is far quieter than the input: the loudness match
+        // waits (and for the latency after it) instead of running up to its limit.
+        if (solo > 0.0f)
+            agHold = latency + 16;
+        const bool measure = agHold == 0;
+        if (! measure)
+            --agHold;
 
         for (int c = 0; c < nCh; ++c)
         {
-            const double d = dryNow.getSample (c, i);
+            const double d = juce::jlimit ((double) -kWetLimit, (double) kWetLimit, (double) dryNow.getSample (c, i));
             const double w = buffer.getSample (c, start + i);
             const double kd = hpD[c].process (shelfD[c].process (d));
             const double kw = hpW[c].process (shelfW[c].process (w));
-            accD += kd * kd;
-            accW += kw * kw;
+            if (measure)
+            {
+                accD += kd * kd;
+                accW += kw * kw;
+            }
         }
         const float agNow = (float) agGain;
-        agGain += agStep;
-        if (++agCount == kAgBlock)
-            updateAutoGain();
+        if (measure)
+        {
+            agGain += agStep;
+            if (++agCount == kAgBlock)
+                updateAutoGain();
+        }
         const float ag = 1.0f + (agNow - 1.0f) * autoBlend;
+        const float dryMix = solo > 0.0f ? (1.0f - mix) * (1.0f - solo) : 1.0f - mix;
 
         for (int c = 0; c < nCh; ++c)
         {
             float* out = buffer.getWritePointer (c, start);
             const float d = dryNow.getSample (c, i);
-            float o = (d * (1.0f - mix) + out[i] * ag * mix) * gain;
-            o += (d - o) * byp;
+            float o = (d * dryMix + out[i] * ag * mix) * gain;
+            if (delta > 0.0f)
+                o -= delta * d * gain;   // what the plug-in changed: output minus the (level-matched) input
+            o += (d - o) * byp;          // last, so Bypass is the input whatever Listen says
             out[i] = o;
         }
     }
@@ -274,14 +367,220 @@ juce::AudioProcessorEditor* HanamiAudioProcessor::createEditor()
     return new HanamiAudioProcessorEditor (*this);
 }
 
+//==============================================================================
+bool HanamiAudioProcessor::Settings::sameAs (const Settings& o) const noexcept
+{
+    if (slot != o.slot || values.size() != o.values.size())
+        return false;
+    for (size_t i = 0; i < values.size(); ++i)
+        if (std::abs (values[i] - o.values[i]) > 1.0e-6f)
+            return false;
+    return true;
+}
+
+HanamiAudioProcessor::Settings HanamiAudioProcessor::captureSettings() const
+{
+    Settings s;
+    s.values.reserve (compareParams.size());
+    for (auto* rp : compareParams)
+        s.values.push_back (rp->getValue());
+    const juce::ScopedLock sl (compareLock);
+    s.slot = activeSlot;
+    return s;
+}
+
+// Not called with compareLock held: setting a parameter calls into the host.
+void HanamiAudioProcessor::applySettings (const Settings& s)
+{
+    const auto current = captureSettings();
+    {
+        const juce::ScopedLock sl (compareLock);
+        if (s.slot != activeSlot)
+        {
+            slotValues[activeSlot] = current.values;   // leaving a slot (undoing an A / B switch) keeps what it held
+            activeSlot = s.slot;
+        }
+    }
+    applying = true;
+    for (size_t i = 0; i < compareParams.size() && i < s.values.size(); ++i)
+        if (std::abs (compareParams[i]->getValue() - s.values[i]) > 1.0e-7f)
+        {
+            compareParams[i]->beginChangeGesture();
+            compareParams[i]->setValueNotifyingHost (s.values[i]);
+            compareParams[i]->endChangeGesture();
+        }
+    applying = false;
+}
+
+void HanamiAudioProcessor::parameterGestureChanged (int parameterIndex, bool starting)
+{
+    // gestures come from this plug-in's own controls; automation played by the host has none
+    if (applying || ! juce::MessageManager::existsAndIsCurrentThread())
+        return;
+    const auto now = juce::Time::getMillisecondCounter();
+    if (starting)
+    {
+        const bool sameMove = parameterIndex == lastGestureIndex && now - lastGestureEndMs < kSameGestureMs;
+        if (! sameMove || undoStack.empty())
+            markUndoStep();
+    }
+    else
+    {
+        lastGestureIndex = parameterIndex;
+        lastGestureEndMs = now;
+    }
+}
+
+void HanamiAudioProcessor::markUndoStep()
+{
+    const auto cur = captureSettings();
+    const juce::ScopedLock sl (compareLock);
+    if (undoStack.empty() || ! undoStack.back().sameAs (cur))
+        undoStack.push_back (cur);
+    if ((int) undoStack.size() > kMaxUndoSteps)
+        undoStack.erase (undoStack.begin());
+}
+
+void HanamiAudioProcessor::clearHistory()
+{
+    const juce::ScopedLock sl (compareLock);
+    undoStack.clear();
+    redoStack.clear();
+    lastApplied = {};
+}
+
+bool HanamiAudioProcessor::canUndo() const
+{
+    const auto cur = captureSettings();
+    const juce::ScopedLock sl (compareLock);
+    for (const auto& s : undoStack)
+        if (! s.sameAs (cur))
+            return true;
+    return false;
+}
+
+bool HanamiAudioProcessor::canRedo() const
+{
+    const auto cur = captureSettings();
+    const juce::ScopedLock sl (compareLock);
+    return ! redoStack.empty() && cur.sameAs (lastApplied);
+}
+
+void HanamiAudioProcessor::undo()
+{
+    const auto cur = captureSettings();
+    Settings target;
+    {
+        const juce::ScopedLock sl (compareLock);
+        while (! undoStack.empty() && undoStack.back().sameAs (cur))
+            undoStack.pop_back();
+        if (undoStack.empty())
+            return;
+        target = undoStack.back();
+        if (! redoStack.empty() && ! cur.sameAs (lastApplied))
+            redoStack.clear();   // something was changed since the last Undo: the old Redo steps no longer follow
+        redoStack.push_back (cur);
+    }
+    applySettings (target);
+    const auto now = captureSettings();
+    const juce::ScopedLock sl (compareLock);
+    lastApplied = now;
+}
+
+void HanamiAudioProcessor::redo()
+{
+    const auto cur = captureSettings();
+    Settings target;
+    {
+        const juce::ScopedLock sl (compareLock);
+        if (redoStack.empty())
+            return;
+        if (! cur.sameAs (lastApplied))
+        {
+            redoStack.clear();
+            return;
+        }
+        target = redoStack.back();
+        redoStack.pop_back();
+        if (undoStack.empty() || ! undoStack.back().sameAs (cur))
+            undoStack.push_back (cur);
+    }
+    applySettings (target);
+    const auto now = captureSettings();
+    const juce::ScopedLock sl (compareLock);
+    lastApplied = now;
+}
+
+int HanamiAudioProcessor::getActiveSlot() const
+{
+    const juce::ScopedLock sl (compareLock);
+    return activeSlot;
+}
+
+int HanamiAudioProcessor::getHistorySizeForTesting() const
+{
+    const juce::ScopedLock sl (compareLock);
+    return (int) (undoStack.size() + redoStack.size());
+}
+
+void HanamiAudioProcessor::setActiveSlot (int slot)
+{
+    slot = juce::jlimit (0, 1, slot);
+    if (slot == getActiveSlot())
+        return;
+    markUndoStep();
+    const auto cur = captureSettings();
+    Settings target;
+    {
+        const juce::ScopedLock sl (compareLock);
+        slotValues[activeSlot] = cur.values;
+        if (slotValues[slot].empty())
+            slotValues[slot] = cur.values;
+        target.values = slotValues[slot];
+        target.slot = slot;
+        activeSlot = slot;
+    }
+    applySettings (target);
+}
+
+void HanamiAudioProcessor::copyActiveSlotToOther()
+{
+    const auto cur = captureSettings();
+    const juce::ScopedLock sl (compareLock);
+    slotValues[activeSlot] = cur.values;
+    slotValues[1 - activeSlot] = cur.values;
+}
+
+//==============================================================================
 void HanamiAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement root ("HanamiState");
     root.setAttribute ("version", 1);
     root.setAttribute ("uiW", uiWidth);
     root.setAttribute ("uiH", uiHeight);
-    if (auto xml = apvts.copyState().createXml())
+
+    auto state = apvts.copyState();
+    auto listen = state.getChildWithProperty ("id", pid::listen);
+    if (listen.isValid())
+        listen.setProperty ("value", 0.0f, nullptr);   // Listen is for checking by ear, never part of a saved setting
+    if (auto xml = state.createXml())
         root.addChildElement (xml.release());
+
+    // the A / B slots. Hanami 1.1 reads only the element above and skips this one.
+    const auto cur = captureSettings();
+    auto* compare = root.createNewChildElement ("Compare");
+    const juce::ScopedLock sl (compareLock);
+    compare->setAttribute ("active", activeSlot);
+    for (int k = 0; k < 2; ++k)
+    {
+        const auto& v = k == activeSlot ? cur.values : slotValues[k];
+        if (v.size() != compareParams.size())
+            continue;
+        auto* slot = compare->createNewChildElement ("Slot");
+        slot->setAttribute ("index", k);
+        for (size_t i = 0; i < compareParams.size(); ++i)
+            slot->setAttribute (compareParams[i]->paramID, (double) compareParams[i]->convertFrom0to1 (v[i]));
+    }
     copyXmlToBinary (root, destData);
 }
 
@@ -295,6 +594,9 @@ void HanamiAudioProcessor::setStateInformation (const void* data, int sizeInByte
         // a state saved before a parameter existed (Knee and Mix came in 1.1) sets it to its default;
         // JUCE would otherwise leave whatever value the instance had before
         auto tree = juce::ValueTree::fromXml (*st);
+        auto listen = tree.getChildWithProperty ("id", pid::listen);
+        if (listen.isValid())
+            listen.setProperty ("value", 0.0f, nullptr);   // always opens with Listen Off
         for (auto* p : getParameters())
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
                 if (! tree.getChildWithProperty ("id", rp->paramID).isValid())
@@ -306,8 +608,38 @@ void HanamiAudioProcessor::setStateInformation (const void* data, int sizeInByte
                 }
         apvts.replaceState (tree);
     }
-    uiWidth = xml->getIntAttribute ("uiW", uiWidth);
-    uiHeight = xml->getIntAttribute ("uiH", uiHeight);
+
+    clearHistory();
+    {
+        const juce::ScopedLock sl (compareLock);
+        slotValues[0].clear();
+        slotValues[1].clear();
+        activeSlot = 0;
+        if (auto* compare = xml->getChildByName ("Compare"))
+        {
+            activeSlot = juce::jlimit (0, 1, compare->getIntAttribute ("active", 0));
+            for (auto* slot : compare->getChildWithTagNameIterator ("Slot"))
+            {
+                const int k = slot->getIntAttribute ("index", -1);
+                if (k < 0 || k > 1)
+                    continue;
+                auto& v = slotValues[k];
+                v.clear();
+                for (auto* rp : compareParams)   // a slot saved before a parameter existed gets its default
+                    v.push_back (slot->hasAttribute (rp->paramID)
+                                     ? rp->convertTo0to1 ((float) slot->getDoubleAttribute (rp->paramID))
+                                     : rp->getDefaultValue());
+            }
+        }
+    }
+
+    // The window size is taken from the state only while no window is open. With the editor open (a host
+    // preset loaded into a running instance) the window stays as it is, and that is what gets saved next.
+    if (getActiveEditor() == nullptr)
+    {
+        uiWidth = xml->getIntAttribute ("uiW", uiWidth);
+        uiHeight = xml->getIntAttribute ("uiH", uiHeight);
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

@@ -1,7 +1,9 @@
 """Functional checks of the built Hanami plug-in, hosted by HanamiHost (synthetic signals only).
 
-usage: python tests/check_hanami.py <HanamiHost executable> <Hanami.vst3 | Hanami.component> <work dir>
+usage: python tests/check_hanami.py <HanamiHost executable> <Hanami.vst3 | Hanami.component> <work dir> [<Hanami 1.1.1 plug-in>]
 exit code 0 = every check passes
+With a Hanami 1.1.1 build as the fourth argument, the output at the default Harmonics / Listen settings is also
+compared with it sample by sample, and states are exchanged between the two versions.
 """
 import math
 import os
@@ -13,6 +15,7 @@ import soundfile as sf
 from scipy.signal import lfilter
 
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
+BASELINE = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 else None
 os.makedirs(WORK, exist_ok=True)
 
 HARM = np.array([0.05, 0.03, 0.02, 0.005])          # 2nd..5th at 12 dB of gain reduction
@@ -43,6 +46,7 @@ def check(what, ok, detail=""):
 
 # parameter ranges (Source/Params.cpp): text -> normalised value, so the host sets them the same way in every format
 RATIOS = ["1.5:1", "2:1", "4:1", "8:1"]
+LISTEN = ["Off", "Delta", "Harmonics"]
 
 
 def _skewed(v, lo, hi, centre):
@@ -55,6 +59,8 @@ def norm(name, value):
         return value
     if name == "Ratio":
         return f"@{RATIOS.index(value) / (len(RATIOS) - 1):.10f}"
+    if name == "Listen":
+        return f"@{LISTEN.index(value) / (len(LISTEN) - 1):.10f}"
     v = float(value)
     if name == "Threshold":
         return f"@{(v + 80.0) / 86.0:.10f}"
@@ -68,23 +74,32 @@ def norm(name, value):
         return f"@{v / 24.0:.10f}"
     if name == "Mix":
         return f"@{v / 100.0:.10f}"
+    if name == "Harmonics":
+        return f"@{v / 200.0:.10f}"
     raise ValueError(name)
 
 
-def run(name, x, fs, params, extra=()):
-    x = np.asarray(x, dtype=np.float64)
-    if x.ndim == 1:
-        x = x[:, None]
+def run(name, x, fs, params, extra=(), plugin=None):
+    with np.errstate(over="ignore"):
+        x = np.asarray(x, dtype=np.float64)
+        if x.ndim == 1:
+            x = x[:, None]
+        x32 = x.astype(np.float32)
     inp = os.path.join(WORK, name + "_in.wav")
     out = os.path.join(WORK, name + "_out.wav")
-    sf.write(inp, x.astype(np.float32), fs, subtype="FLOAT")
-    args = [HOST, PLUGIN, inp, out, "--block", "512"] + list(extra) + [f"{k}={norm(k, v)}" for k, v in params.items()]
+    sf.write(inp, x32, fs, subtype="FLOAT")
+    args = [HOST, plugin or PLUGIN, inp, out, "--block", "512"] + list(extra) + [f"{k}={norm(k, v)}" for k, v in params.items()]
     r = subprocess.run(args, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"{name}: host exit {r.returncode}\n{r.stdout}\n{r.stderr}")
     y, _ = sf.read(out, dtype="float64", always_2d=True)
     lat = int(next(l for l in r.stdout.splitlines() if l.startswith("latency:")).split()[1])
-    return x.astype(np.float32).astype(np.float64), y, lat, r.stdout
+    return x32.astype(np.float64), y, lat, r.stdout
+
+
+def at(pos, name, value):
+    """Host arguments that change a parameter while the audio runs."""
+    return ["--at", str(int(pos)), f"{name}={norm(name, value)}"]
 
 
 def sine(fs, f, seconds, amp):
@@ -103,7 +118,8 @@ def db(v):
     return 20 * math.log10(max(v, 1e-30))
 
 
-COMMON = {"Attack": "10", "Release": "500", "Gain": "0", "Knee": "6", "Mix": "100", "Auto Gain": "@0", "Bypass": "@0"}
+COMMON = {"Attack": "10", "Release": "500", "Gain": "0", "Knee": "6", "Mix": "100", "Auto Gain": "@0", "Bypass": "@0",
+          "Harmonics": "100", "Listen": "Off"}
 
 # ---------------------------------------------------------------- 1) static curve (4:1, threshold -20, knee 6 dB = default)
 print("1) static curve, 4:1, threshold -20 dB")
@@ -305,11 +321,227 @@ for rate in (48000, 96000):
     got = -(db(bin_amp(y[-rate:, 0], rate, 1000)) - (-10))
     check(f"{rate // 1000} kHz: 10 dB over at 4:1 -> 7.5 dB", abs(got - 7.5) < 0.15, f"{got:.2f} dB, latency {lat} samples")
 
-x, y, lat, out = run("state", voice[:fs], fs, dict(COMMON, Threshold="-27.5", Ratio="1.5:1", Attack="0.3", Release="333", Gain="-4.5",
-                                                  Knee="13.7", Mix="63"),
-                     extra=["--state"])
+STATE = dict(COMMON, Threshold="-27.5", Ratio="1.5:1", Attack="0.3", Release="333", Gain="-4.5", Knee="13.7", Mix="63",
+             Harmonics="137")
+x, y, lat, out = run("state", voice[:fs], fs, STATE, extra=["--state"])
 line = next(l for l in out.splitlines() if l.startswith("state round trip"))
 check("plug-in state round trip", " 0 mismatches" in line, line)
+# the two switches away from their defaults (a state that only ever holds "off" proves nothing about them)
+x, y, lat, out = run("state_on", voice[:fs], fs, dict(STATE, **{"Auto Gain": "@1", "Bypass": "@1"}), extra=["--state"])
+line = next(l for l in out.splitlines() if l.startswith("state round trip"))
+check("state round trip with Auto Gain and Bypass switched on", " 0 mismatches" in line and "reloaded Auto Gain = On" in out and "reloaded Bypass = On" in out, line)
+x, y, lat, out = run("state_listen", voice[:fs], fs, dict(STATE, Listen="Harmonics"), extra=["--state"])
+line = next(l for l in out.splitlines() if l.startswith("state round trip"))
+reload = [l for l in out.splitlines() if l.startswith("  reloaded Listen")]
+check("Listen is not stored: a saved state opens with Listen Off", " 0 mismatches" in line and len(reload) == 1 and reload[0].endswith("= Off"),
+      (reload[0].strip() if reload else "no Listen parameter") + "; " + line)
+
+for rate in (44100, 48000, 96000):
+    x, y, lat, _ = run(f"lat_{rate}", sine(rate, 1000, 0.2, 0.1), rate, dict(COMMON))
+    check(f"latency is 60 samples at {rate} Hz (the figure in the manual)", lat == 60, f"{lat} samples")
+
+# ---------------------------------------------------------------- 9) broken input: Inf / NaN / absurdly large samples
+print("9) one Inf / NaN / huge sample in the input")
+fs2 = 48000
+tone = np.stack([sine(fs2, 1000, 4.0, 0.5), sine(fs2, 1000, 4.0, 0.45)], 1)
+P = dict(COMMON, Threshold="-30", Ratio="8:1")
+_, yc, lat, _ = run("bad_clean", tone, fs2, P)
+late = slice(int(1.5 * fs2), None)
+
+
+def after(y, ref, what):
+    """Finite everywhere, and back to the clean run's output half a second after the bad sample."""
+    fin = bool(np.all(np.isfinite(y)))
+    dev = float(np.max(np.abs(np.nan_to_num(y[late]) - ref[late]))) if fin else float("inf")
+    check(what, fin and dev < 1e-3, f"non-finite samples {int(np.sum(~np.isfinite(y)))}, later difference {dev:.1e}")
+
+
+for label, bad in (("Inf", np.inf), ("NaN", np.nan), ("1e30", 1e30), ("3e38", 3e38)):
+    xb = tone.copy()
+    xb[fs2, 0] = bad
+    _, y, lat, _ = run(f"bad_{label}", xb, fs2, P)
+    after(y, yc, f"{label} sample while compressing: output finite and back to normal 0.5 s later")
+    if label == "1e30":
+        pk = float(np.max(np.abs(np.nan_to_num(y[fs2 + 1024:], posinf=1e30, neginf=1e30))))
+        check("1e30 sample: the output does not stay blown up after it", pk < 4.0, f"peak from 21 ms after it: {pk:.3g}")
+xb = tone.copy()
+xb[fs2, 0] = np.inf
+for label, extra_p in (("Bypass", {"Bypass": "@1"}), ("Mix 0 %", {"Mix": "0"})):
+    _, y, lat, _ = run("bad_inf_" + label[:3], xb, fs2, dict(P, **extra_p))
+    ref = np.vstack([np.zeros((lat, 2)), np.nan_to_num(xb, posinf=0.0)[:-lat]])
+    fin = bool(np.all(np.isfinite(y)))
+    dev = float(np.max(np.abs(np.nan_to_num(y) - ref))) if fin else float("inf")
+    check(f"Inf sample, {label}: the input comes out delayed, the Inf itself as silence", fin and dev < 1e-6,
+          f"non-finite samples {int(np.sum(~np.isfinite(y)))}, max error {dev:.1e}")
+# an Inf while nothing is being compressed must not lie in wait for the next loud passage
+t = np.arange(fs2 * 4) / fs2
+quiet_loud = np.where(t < 2.0, 0.005, 0.5) * np.sin(2 * np.pi * 1000 * t)
+_, yq, lat, _ = run("bad_latent_clean", quiet_loud, fs2, P)
+xb = quiet_loud.copy()
+xb[fs2 // 2] = np.inf
+_, y, lat, _ = run("bad_latent", xb, fs2, P)
+after(y, yq, "Inf in a quiet passage, loud passage 1.5 s later: finite and normal")
+# Auto Gain keeps measuring after a NaN (its loudness filters used to keep the NaN for good)
+ag_sig = voice * np.where(np.arange(len(voice)) < 4 * fs, 1.0, 0.1)
+PA = dict(COMMON, Threshold="-30", Ratio="4:1", Attack="5", Release="120", **{"Auto Gain": "@1"})
+_, ya, lat, _ = run("bad_ag_clean", ag_sig, fs, PA)
+xb = ag_sig.copy()
+xb[fs] = np.nan
+_, yb, lat, _ = run("bad_ag_nan", xb, fs, PA)
+end = slice(12 * fs, 14 * fs)
+fin = bool(np.all(np.isfinite(yb)))
+d_db = db(np.sqrt(np.mean(np.nan_to_num(yb[end, 0]) ** 2))) - db(np.sqrt(np.mean(ya[end, 0] ** 2)))
+check("NaN sample with Auto Gain on: the correction keeps following the material afterwards", fin and abs(d_db) < 0.2,
+      f"level 11 s later {d_db:+.2f} dB against the clean run")
+
+# ---------------------------------------------------------------- 10) host reset, tail
+print("10) host reset() between two renders / tail")
+loud_end = np.concatenate([voice[:fs * 3] * 0.2, voice[:fs * 2]])
+for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"}), ("Auto Gain", {"Auto Gain": "@1"})):
+    Pr = dict(COMMON, Threshold="-30", Ratio="8:1", Release="500", **extra_p)
+    _, y1, lat, _ = run("reset_a_" + label[:3], loud_end, fs, Pr)
+    _, y2, lat, out = run("reset_b_" + label[:3], loud_end, fs, Pr, extra=["--reset"])
+    dev = float(np.max(np.abs(y1 - y2)))
+    head = float(np.max(np.abs(y1[:200] - y2[:200])))
+    check(f"render after the host's reset() = first render, {label}", "reset() called" in out and dev < 1e-7,
+          f"max difference {dev:.1e} (first 200 samples {head:.1e})")
+
+for label, amp, T, rel in (("default release", 0.5, "-40", "100"), ("hot signal, release 500 ms", 1.0, "-20", "500")):
+    stop = np.concatenate([sine(fs, 1000, 1.0, amp), np.zeros(fs * 3)])
+    _, y, lat, out = run("tail_" + T[1:], stop, fs, dict(COMMON, Threshold=T, Ratio="8:1", Attack="1", Release=rel))
+    tail = float(next(l for l in out.splitlines() if l.startswith("tail:")).split()[1])
+    res = np.abs(y[fs + lat:, 0])
+    above = np.nonzero(res > 1e-5)[0]
+    lasts = (above[-1] + 1) / fs if len(above) else 0.0
+    print(f"   {label}: after the input stops the output peaks at {db(float(res.max())):.1f} dBFS and is above -100 dBFS for {lasts * 1000:.0f} ms;"
+          f" reported tail {tail:.3f} s")
+    check(f"the reported tail covers what comes out after the input stops ({label})", tail >= lasts and tail > 0.0)
+
+# ---------------------------------------------------------------- 11) Harmonics amount
+print("11) Harmonics amount (0 .. 200 %), 1 kHz, 12 dB of gain reduction, 8:1")
+L = -6
+T = round(L - 12 / (1 - 1 / 8), 1)
+base = None
+for amt in (0, 50, 100, 200):
+    x, y, lat, _ = run(f"amt_{amt}", sine(fs, 1000, 3.0, 10 ** (L / 20)), fs, dict(COMMON, Threshold=f"{T}", Ratio="8:1", Harmonics=f"{amt}"))
+    seg = y[-fs:, 0]
+    a1 = bin_amp(seg, fs, 1000)
+    gr = -(db(a1) - L)
+    pct = np.array([bin_amp(seg, fs, 1000 * k) / a1 for k in (2, 3, 4, 5)]) * 100
+    want = harm_scale(gr) * HARM * 100 * amt / 100
+    print(f"   {amt:3d} %: GR {gr:5.2f} dB  2nd {pct[0]:6.3f}%  3rd {pct[1]:6.3f}%  4th {pct[2]:6.3f}%  5th {pct[3]:6.4f}%")
+    if amt == 200:
+        hf200 = float(np.abs(sosfilt(butter(8, 12000, btype="high", fs=fs, output="sos"), y[:, 0]))[fs // 2:].max())
+    if amt == 0:
+        # (what is left is the compressor's own distortion: the gain reduction ripples a little at the signal's frequency)
+        check("Harmonics 0 %: nothing added (2nd..5th below 0.05 %)", float(pct.max()) < 0.05, f"strongest {db(float(pct.max()) / 100):.1f} dB")
+        gr0 = gr
+    else:
+        check(f"Harmonics {amt} %: {amt / 100:g} x the amounts, within 8 %", float(np.max(np.abs(pct - want) / want)) < 0.08)
+        check(f"Harmonics {amt} %: same gain reduction as at 0 %", abs(gr - gr0) < 0.02, f"{gr:.3f} against {gr0:.3f} dB")
+L = -6
+T = round(L - 20 / (1 - 1 / 8), 1)
+x, y, lat, _ = run("alias200", sine(fs, 9000, 2.0, 10 ** (L / 20)), fs, dict(COMMON, Threshold=f"{T}", Ratio="8:1", Harmonics="200"))
+seg = y[-fs:, 0]
+a1 = bin_amp(seg, fs, 9000)
+aliases = {f: db(bin_amp(seg, fs, f) / a1) for f in (17100, 8100, 900)}
+print("   200 %, 9 kHz, 20 dB: folded 3rd/4th/5th: " + ", ".join(f"{v:.1f} dB" for v in aliases.values())
+      + f"; output peak {db(float(np.max(np.abs(seg)))):.2f} dBFS")
+check("Harmonics 200 %: no folded harmonics above -70 dB", max(aliases.values()) < -70.0)
+
+
+def click(y, pos, lat_, fs_, span=0.05):
+    """Largest sample-to-sample jump around a switch, against the largest one anywhere else (1 = no click)."""
+    d = np.abs(np.diff(y, axis=0)).max(axis=1)
+    a, b = int(pos + lat_ - 16), int(pos + lat_ + span * fs_)
+    return float(d[a:b].max() / max(np.delete(d, np.s_[a:b]).max(), 1e-12))
+
+
+hp = butter(8, 12000, btype="high", fs=fs, output="sos")
+tone1 = sine(fs, 1000, 3.0, 10 ** (-6 / 20))
+Pz = dict(COMMON, Threshold="-19.7", Ratio="8:1")
+_, y, lat, _ = run("amt_step", tone1, fs, dict(Pz, Harmonics="0"), extra=at(fs, "Harmonics", "200") + at(2 * fs, "Harmonics", "0"))
+hf = np.abs(sosfilt(hp, y[:, 0]))[fs // 2:]
+check("turning Harmonics 0 <-> 200 % while playing does not click", float(hf.max()) < hf200 * 1.12,
+      f"content above 12 kHz peaks at {db(float(hf.max())):.1f} dBFS, steady 200 %: {db(hf200):.1f} dBFS")
+
+# ---------------------------------------------------------------- 12) Listen
+print("12) Listen: Delta / Harmonics")
+Pl = dict(COMMON, Threshold="-30", Ratio="4:1", Attack="5", Release="120")
+vx = voice[:fs * 6]
+for label, extra_p in (("Mix 100 %", {}), ("Mix 50 %", {"Mix": "50"}), ("Gain +6", {"Gain": "6"}), ("Gain -6", {"Gain": "-6"}),
+                       ("Auto Gain", {"Auto Gain": "@1"})):
+    tag = label.replace(" ", "").replace("%", "").replace("+", "p").replace("-", "m")
+    x, yo, lat, _ = run("lis_off_" + tag, vx, fs, dict(Pl, **extra_p))
+    x, yd, lat, _ = run("lis_delta_" + tag, vx, fs, dict(Pl, Listen="Delta", **extra_p))
+    g = 10 ** (float(extra_p.get("Gain", 0)) / 20)
+    dry = np.concatenate([np.zeros(lat), x[:-lat, 0]]) * g
+    res = db(np.sqrt(np.mean((yd[:, 0] + dry - yo[:, 0]) ** 2)) / np.sqrt(np.mean(yo[:, 0] ** 2)))
+    check(f"Delta + dry = the normal output, {label}", res < -110.0, f"residual {res:.1f} dB")
+x, yd, lat, _ = run("lis_delta_none", sine(fs, 1000, 2.0, 0.1), fs, dict(COMMON, Threshold="6", Listen="Delta"))
+x, yh, lat, _ = run("lis_harm_none", sine(fs, 1000, 2.0, 0.1), fs, dict(COMMON, Threshold="6", Listen="Harmonics"))
+dn = db(float(np.max(np.abs(yd[fs:]))) / 0.1)
+check("no compression: Delta is silent", dn < -80.0, f"{dn:.1f} dB against the input")
+check("no compression: Harmonics is silent", float(np.max(np.abs(yh))) < 1e-9, f"peak {float(np.max(np.abs(yh))):.1e}")
+
+L = -6
+T = round(L - 12 / (1 - 1 / 8), 1)
+Ph = dict(COMMON, Threshold=f"{T}", Ratio="8:1")
+x, yo, lat, _ = run("lis_h_off", sine(fs, 1000, 3.0, 10 ** (L / 20)), fs, Ph)
+x, yh, lat, _ = run("lis_h_on", sine(fs, 1000, 3.0, 10 ** (L / 20)), fs, dict(Ph, Listen="Harmonics"))
+ho = np.array([bin_amp(yo[-fs:, 0], fs, 1000 * k) for k in (2, 3, 4, 5)])
+hh = np.array([bin_amp(yh[-fs:, 0], fs, 1000 * k) for k in (2, 3, 4, 5)])
+f1 = bin_amp(yh[-fs:, 0], fs, 1000)
+print(f"   Harmonics only: fundamental {db(f1 / hh[0]):.1f} dB against the 2nd harmonic; 2nd..5th "
+      + " / ".join(f"{db(v):.1f}" for v in hh) + " dBFS (normal output: " + " / ".join(f"{db(v):.1f}" for v in ho) + ")")
+check("Listen Harmonics: the fundamental is gone (at least 35 dB below the 2nd harmonic)", db(f1 / hh[0]) < -35.0)
+check("Listen Harmonics: 2nd..5th are the ones in the normal output (within 2 %)", float(np.max(np.abs(hh - ho) / ho)) < 0.02)
+
+# Auto Gain must not chase the (much quieter) harmonics while they are soloed
+PAg = dict(Pl, **{"Auto Gain": "@1"})
+x, yr, lat, _ = run("lis_ag_ref", voice, fs, PAg)
+x, ys, lat, _ = run("lis_ag_solo", voice, fs, PAg, extra=at(6 * fs, "Listen", "Harmonics") + at(9 * fs, "Listen", "Off"))
+w = slice(int(9.1 * fs), 14 * fs)
+lv = db(np.sqrt(np.mean(ys[w, 0] ** 2))) - db(np.sqrt(np.mean(yr[w, 0] ** 2)))
+pk = float(np.max(np.abs(ys[9 * fs:int(9.6 * fs)]))) / float(np.max(np.abs(yr[9 * fs:int(9.6 * fs)])))
+check("Auto Gain is where it was when Listen Harmonics is switched off again", abs(lv) < 0.3 and pk < 1.1,
+      f"level {lv:+.2f} dB, peak x{pk:.2f} against a run without Listen")
+for mode in ("Delta", "Harmonics"):
+    x, y, lat, _ = run("lis_byp_" + mode, noise, fs, dict(Pl, Listen=mode, **{"Bypass": "@1"}))
+    err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
+    check(f"Bypass with Listen {mode} = the input delayed", err < 1e-6, f"max error {err:.1e}")
+    x, y, lat, _ = run("lis_sw_" + mode, tone1, fs, Ph, extra=at(fs, "Listen", mode) + at(2 * fs, "Listen", "Off"))
+    c = max(click(y, fs, lat, fs), click(y, 2 * fs, lat, fs))
+    check(f"switching Listen {mode} on and off does not click", c < 1.2, f"largest jump x{c:.2f} of the steady signal's")
+
+# ---------------------------------------------------------------- 13) against Hanami 1.1.1
+if BASELINE:
+    print("13) against Hanami 1.1.1: " + BASELINE)
+    worst = 0.0
+    cases = (("voice", voice[:fs * 6], dict(Pl)), ("voice_ag", voice[:fs * 6], PAg), ("voice_mix", voice[:fs * 6], dict(Pl, Mix="40", Gain="3")),
+             ("sine20", sine(fs, 1000, 2.0, 0.5), dict(COMMON, Threshold="-28.9", Ratio="8:1")),
+             ("noise", hot[:fs], dict(COMMON, Threshold="-40", Ratio="2:1", Knee="0", Attack="0.1", Release="5")),
+             ("clear", noise, dict(COMMON, Threshold="6")))
+    for name, sig, prm in cases:
+        _, ynew, lat, _ = run("b_new_" + name, sig, fs, prm)
+        _, yold, lat, _ = run("b_old_" + name, sig, fs, prm, plugin=BASELINE)
+        worst = max(worst, float(np.max(np.abs(ynew - yold))))
+    check("Harmonics 100 %, Listen Off: sample for sample the output of 1.1.1", worst == 0.0, f"{len(cases)} settings, max difference {worst:.1e}")
+    st_new = os.path.join(WORK, "state_new.bin")
+    st_old = os.path.join(WORK, "state_old.bin")
+    run("st_new", vx[:fs], fs, STATE, extra=["--save-state", st_new])
+    _, _, _, out = run("st_old_reads_new", vx[:fs], fs, {}, extra=["--load-state", st_new], plugin=BASELINE)
+    loaded = {l.split(" = ")[0].replace("  loaded ", ""): l.split(" | ")[1] for l in out.splitlines() if l.startswith("  loaded ")}
+    want = {k: float(norm(k, v)[1:]) for k, v in STATE.items() if k not in ("Harmonics", "Listen")}
+    ok = all(abs(float(loaded.get(k, "nan")) - v) < 2e-3 for k, v in want.items())
+    check("a 1.2 state opens in 1.1.1 with every 1.1.1 parameter in place", ok and len(loaded) == 9, f"{len(loaded)} parameters read")
+    run("st_old", vx[:fs], fs, STATE, extra=["--save-state", st_old], plugin=BASELINE)
+    _, _, _, out = run("st_new_reads_old", vx[:fs], fs, {}, extra=["--load-state", st_old])
+    loaded = {l.split(" = ")[0].replace("  loaded ", ""): l.split(" | ")[1] for l in out.splitlines() if l.startswith("  loaded ")}
+    ok = all(abs(float(loaded.get(k, "nan")) - v) < 2e-3 for k, v in want.items())
+    check("a 1.1.1 state opens in 1.2 with its settings, Harmonics at 100 %, Listen Off",
+          ok and abs(float(loaded.get("Harmonics", "nan")) - 0.5) < 1e-6 and float(loaded.get("Listen", "nan")) == 0.0,
+          f"Harmonics {loaded.get('Harmonics')}, Listen {loaded.get('Listen')}")
 
 print("ALL OK" if fails == 0 else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

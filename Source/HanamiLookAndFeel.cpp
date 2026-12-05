@@ -64,6 +64,9 @@ void HanamiLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::Slider::thumbColourId, p.accent);
     setColour (juce::Slider::trackColourId, p.accent);
     setColour (juce::Slider::backgroundColourId, p.knobTrack);
+    setColour (juce::TooltipWindow::backgroundColourId, p.popupBg);
+    setColour (juce::TooltipWindow::textColourId, p.text);
+    setColour (juce::TooltipWindow::outlineColourId, p.line);
 }
 
 void HanamiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
@@ -148,5 +151,39 @@ void HanamiLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, 
 juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return uiFont (juce::jmin (16.0f, (float) h * 0.55f), true); }
 juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
+
+// Tooltips in the plug-in's own font at 15 px (JUCE's are 13 px), wrapped at 420 px.
+namespace
+{
+    juce::TextLayout tooltipLayout (const juce::String& text, juce::Colour colour)
+    {
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::centredLeft);
+        s.append (text, uiFont (15.0f), colour);
+        juce::TextLayout layout;
+        layout.createLayout (s, 420.0f);
+        return layout;
+    }
+}
+
+juce::Rectangle<int> HanamiLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos,
+                                                          juce::Rectangle<int> parentArea)
+{
+    const auto layout = tooltipLayout (tipText, juce::Colours::black);
+    const int w = (int) std::ceil (layout.getWidth()) + 20, h = (int) std::ceil (layout.getHeight()) + 12;
+    return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 24,
+                                 screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6) : screenPos.y + 6, w, h)
+        .constrainedWithin (parentArea);
+}
+
+void HanamiLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    const auto r = juce::Rectangle<float> ((float) width, (float) height).reduced (0.5f);
+    g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (findColour (juce::TooltipWindow::outlineColourId));
+    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    tooltipLayout (text, findColour (juce::TooltipWindow::textColourId)).draw (g, r.reduced (10.0f, 6.0f));
+}
 
 } // namespace hanami

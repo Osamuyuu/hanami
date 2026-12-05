@@ -9,6 +9,7 @@ void Compressor::prepare (double sampleRate, int numChannels)
     nCh = juce::jlimit (1, kMaxChannels, numChannels);
     envRel = (float) std::exp (-1.0 / (kEnvReleaseS * fs));
     dcR = 1.0 - 2.0 * juce::MathConstants<double>::pi * kDcHz / fs;
+    rampStep = (float) (1.0 / (kRampS * fs));
     updateCoefficients();
     reset();
 }
@@ -16,6 +17,8 @@ void Compressor::prepare (double sampleRate, int numChannels)
 void Compressor::reset() noexcept
 {
     gr = 0.0f;
+    amt = amtTarget;
+    solo = soloTarget;
     for (int c = 0; c < kMaxChannels; ++c)
     {
         env[c] = 0.0f;
@@ -47,8 +50,22 @@ float Compressor::process (float* const* ch, int numChannels, int numSamples) no
     const int n = std::min (numChannels, nCh);
     float grMax = 0.0f;
 
+    // Harmonics at 100 % and nothing soloed: exactly the arithmetic of Hanami 1.1
+    const bool plain = amt == 1.0f && amtTarget == 1.0f && solo == 0.0f && soloTarget == 0.0f;
+    auto glide = [this] (float& v, float target) noexcept
+    {
+        if (v < target)       v = std::min (target, v + rampStep);
+        else if (v > target)  v = std::max (target, v - rampStep);
+    };
+
     for (int i = 0; i < numSamples; ++i)
     {
+        if (! plain)
+        {
+            glide (amt, amtTarget);
+            glide (solo, soloTarget);
+        }
+
         // linked detector: the louder channel sets the gain for both, so the stereo image stays put
         float peak = 0.0f;
         for (int c = 0; c < n; ++c)
@@ -62,7 +79,7 @@ float Compressor::process (float* const* ch, int numChannels, int numSamples) no
         grMax = std::max (grMax, gr);
 
         const float g = std::exp (-gr * dbToNep);
-        const float s = harmonicScale (gr);
+        const float s = plain ? harmonicScale (gr) : harmonicScale (gr) * amt;
 
         for (int c = 0; c < n; ++c)
         {
@@ -90,7 +107,7 @@ float Compressor::process (float* const* ch, int numChannels, int numSamples) no
             const double hb = (double) h - dcX[c] + dcR * dcY[c];
             dcX[c] = h;
             dcY[c] = std::abs (hb) < 1.0e-30 ? 0.0 : hb;
-            ch[c][i] = x + (float) hb;
+            ch[c][i] = plain ? x + (float) hb : x * (1.0f - solo) + (float) hb;
         }
     }
     return grMax;

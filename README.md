@@ -2,6 +2,7 @@
 
 ![Hanami](docs/screenshot.png)
 ![Hanami, Dark theme](docs/screenshot_dark.png)
+![Hanami: slot B, Harmonics at 150 %, Listen on Delta](docs/screenshot_compare.png)
 
 **Hanami** is a feed-forward compressor that adds 2nd to 5th harmonics in proportion to how hard it is
 compressing. At 12 dB of gain reduction a sine gets 5 % 2nd, 3 % 3rd, 2 % 4th and 0.5 % 5th harmonic
@@ -24,21 +25,32 @@ blocks them; files downloaded with `curl` are not quarantined, so the one-liner 
 warning. If you install from the zip instead: System Settings → Privacy & Security → *Open Anyway* after the
 first blocked attempt.
 
+Remove it again (the one-liner leaves no uninstaller behind):
+
+```
+rm -rf ~/Library/Audio/Plug-Ins/VST3/Hanami.vst3 ~/Library/Audio/Plug-Ins/Components/Hanami.component
+```
+
 **Windows** — [Releases](../../releases)에서 `Hanami-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
-(`C:\Program Files\Common Files\VST3`).
+(`C:\Program Files\Common Files\VST3`). 제거는 `제거.bat`. Close the DAW first: a plug-in file that is in use cannot be replaced,
+and the installer says so.
 
 ## 기능 / Features
 
 | | |
 |---|---|
-| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged |
+| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (Shift = fine, double click = default) |
 | Knee | 0–24 dB (0 = hard knee), default 6 dB |
 | Ratio | 1.5:1, 2:1, 4:1, 8:1 |
 | Attack / Release | 0.1–100 ms / 1–500 ms |
 | Mix | dry / wet 0–100 % (parallel compression); the dry signal is delayed by the plug-in latency, so the two add up in phase |
 | Gain | −12 … +12 dB, applied after the mix |
 | Auto Gain | slowly (about 2 s) matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level |
-| Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out |
+| Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out. The Harmonics knob scales them, 0–200 % (100 % = these amounts, 0 % = a plain compressor) |
+| A / B | two sets of settings to switch between, *Copy to B / A*; both are saved with the project. Bypass and Listen are not part of a slot |
+| Undo / Redo | every knob move, button, typed value, threshold drag and A / B switch is one step (up to 100). Automation played by the host is not recorded |
+| Listen | Off / Delta (output minus input: what the plug-in changes) / Harmonics (only the generated harmonics). For checking by ear: never saved, a project always opens with it Off |
+| Bypass | button in the editor for the plug-in's bypass parameter (latency-compensated); while it is on, the gain reduction is drawn faintly |
 | Display | history of input level, output level and gain reduction (sky blue); IN · GR · OUT meters |
 | Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button; remembered per computer |
 
@@ -47,20 +59,71 @@ first blocked attempt.
 1. Linked peak detector (the louder channel sets the gain for both), gain computer with a quadratic
    knee of adjustable width, attack / release smoothing of the gain reduction in dB.
 2. The compressed signal, normalised by its peak envelope, goes through Chebyshev polynomials
-   T2…T5 weighted 5 / 3 / 2 / 0.5 % × min(GR, 20 dB) / 12 dB, so a sine of any level gets exactly
-   those harmonic amounts. The generated part is DC-blocked.
+   T2…T5 weighted 5 / 3 / 2 / 0.5 % × min(GR, 20 dB) / 12 dB (× the Harmonics knob), so a sine gets
+   those harmonic amounts whatever its level. The generated part is DC-blocked.
+   The peak envelope has a 100 ms release, so it sags between the peaks of a low note and the amounts drift:
+   measured with a sine at 12 dB of gain reduction (release 500 ms), 2nd / 3rd / 4th / 5th are within 1 % of
+   the figures at 1 kHz, +5 / +3 / −4 / −15 % off at 100 Hz and +8 / +4 / −12 / −27 % off at 50 Hz, where a
+   6th harmonic of 0.44 % appears as well.
+   For the same reason a little of the generated part still comes out after the input stops (measured at two settings:
+   25 dB or more below the compressed signal, under −100 dBFS within 0.5 s); the plug-in reports a tail of 1 s.
 3. All of it runs at 4x the sample rate (JUCE half-band FIR filters), so harmonics up to the 5th do not
    fold back. The filters' latency is a multiple of 1/4 sample; it is topped up to a whole sample with a
    plain delay at the oversampled rate (no allpass), so the output lines up with the input exactly.
 4. Auto Gain: K-weighted loudness of the compressed signal and of the (latency-aligned) input, 2 s averaging,
    gated below −60 LUFS.
 5. Mix cross-fades the latency-aligned input and the (auto-gained) compressed signal; Gain comes last.
+6. Listen Delta subtracts the latency-aligned input (times Gain) from that output. Listen Harmonics leaves the
+   compressed signal out inside the compressor, so only the generated part goes through the same Mix / Gain
+   path; the Auto Gain measurement is held meanwhile.
+7. An Inf or NaN sample in the input is treated as silence, and samples beyond ±32 (+30 dBFS) are limited
+   to that before the compressor and the loudness measurement (the dry path is not limited).
 
 `tests/check_hanami.py` measures the built plug-in in a host (`HanamiHost`): static curve, knee widths 0 / 12 / 24 dB,
 ratios, harmonic amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing,
 attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %),
-stereo link, silence and extreme settings, host block sizes, sample rates and the plug-in state. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus `auval`
-and the UI interaction test (`HanamiUiShot`).
+stereo link, silence and extreme settings, host block sizes, sample rates, the plug-in state, the latency figure,
+Inf / NaN / oversized input samples, a host reset between two renders, the reported tail, the Harmonics amount
+(0 / 50 / 100 / 200 %, aliasing at 200 %), Listen (Delta + input = output, harmonics only, Auto Gain held)
+and, given a 1.1.1 build as a fourth argument, sample-for-sample equality with 1.1.1 at the default settings
+and state exchange in both directions.
+`HanamiUiShot` renders the editor and runs the interaction tests on a simulated clock (knobs, buttons, threshold
+line, Undo / Redo, A / B, Listen, Bypass, value boxes, tooltips, menu, layout at the smallest and largest
+window, state); `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a
+temp folder. CI runs the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI
+test on both and the installer test on Windows; a failure in any of them stops the release.
+
+## Changes in 1.2.0
+
+New: Harmonics amount knob, A / B slots, Undo / Redo, Listen (Delta / Harmonics), Bypass button, tooltips,
+Shift-drag and double click on the threshold line, knob text that grows with the window.
+
+Fixed (reproduced on 1.1.1 first and now covered by a test, except the last two):
+
+- One Inf sample in the input left that channel's output NaN for good, also with Bypass on or Mix at 0 %;
+  one NaN froze the Auto Gain amount; one huge finite sample (1e30) wrecked the output for seconds.
+- `reset()` was not implemented: after a host reset the delay lines, the gain reduction and the Auto Gain
+  amount carried on from the earlier audio.
+- The window size was saved but every window opened at the minimum size. A state loaded while the window is
+  open no longer changes the size that is saved next.
+- Value boxes: an emptied box or text without a number set the parameter to 0; `-6,5` was read as −65.
+  A box being typed into was closed whenever the parameter moved.
+- The threshold line jumped to the pointer when grabbed a few pixels off.
+- The gear menu came up in JUCE's default colours and font; the Auto Gain tooltip never showed.
+- Closing the window while a knob or the threshold line was held left the parameter gesture open.
+- Automation of two or more parameters piled up undo actions without limit (the history is now the plug-in's
+  own and only records moves of its controls).
+- Auto Gain read `-0.0 dB`; Attack 0.15 ms read `0.2 ms`.
+- An open window now follows a theme saved by another copy of the plug-in within a second (tested by rewriting
+  the settings file; not tried in a host with the VST3 and the Audio Unit side by side).
+- `설치.bat` reported `[OK] Installed` when the plug-in file was in use and had not been replaced; the
+  elevated copy of the installer / uninstaller could ask for administrator rights again and again on a PC
+  where the administrator test fails.
+- Releases: both zips are attached by one job after both platforms pass, and the one-line macOS install is
+  checked right after publishing (not yet run on GitHub at the time of writing).
+
+Existing projects open unchanged: at Harmonics 100 % and Listen Off the output is the output of 1.1.1 sample
+for sample, and states load in both directions. The minimum window height went from 520 to 556 px.
 
 ## Build
 
