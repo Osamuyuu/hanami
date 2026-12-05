@@ -48,7 +48,7 @@ and the installer says so.
 | Auto Gain | slowly (about 2 s) matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level |
 | Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out. The Harmonics knob scales them, 0–200 % (100 % = these amounts, 0 % = a plain compressor) |
 | A / B | two sets of settings to switch between, *Copy to B / A*; both are saved with the project. Bypass and Listen are not part of a slot |
-| Undo / Redo | every knob move, button, typed value, threshold drag and A / B switch is one step (up to 100). Automation played by the host is not recorded |
+| Undo / Redo | one step (up to 100) for each knob move, Ratio or Auto Gain click, typed value, threshold drag and A / B switch. Moves of the same control less than 0.4 s apart count as one step (a run of mouse-wheel notches, two Ratio buttons one straight after the other). Bypass, Listen and automation played by the host are not recorded |
 | Listen | Off / Delta (output minus input: what the plug-in changes) / Harmonics (only the generated harmonics). For checking by ear: never saved, a project always opens with it Off |
 | Bypass | button in the editor for the plug-in's bypass parameter (latency-compensated); while it is on, the gain reduction is drawn faintly |
 | Display | history of input level, output level and gain reduction (sky blue); IN · GR · OUT meters |
@@ -83,15 +83,20 @@ and the installer says so.
 ratios, harmonic amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing,
 attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %),
 stereo link, silence and extreme settings, host block sizes, sample rates, the plug-in state, the latency figure,
-Inf / NaN / oversized input samples, a host reset between two renders, the reported tail, the Harmonics amount
+Inf / NaN / oversized input samples, a host reset between two renders (a VST3 host prepares the plug-in again
+there, so `reset()` itself is reached this way only in the Audio Unit), the reported tail, the Harmonics amount
 (0 / 50 / 100 / 200 %, aliasing at 200 %), Listen (Delta + input = output, harmonics only, Auto Gain held)
 and, given a 1.1.1 build as a fourth argument, sample-for-sample equality with 1.1.1 at the default settings
 and state exchange in both directions.
-`HanamiUiShot` renders the editor and runs the interaction tests on a simulated clock (knobs, buttons, threshold
-line, Undo / Redo, A / B, Listen, Bypass, value boxes, tooltips, menu, layout at the smallest and largest
-window, state); `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a
+`HanamiUiShot` calls `reset()` directly (between two renders at five settings, and while audio runs right after
+Bypass is switched on), renders the editor and runs the interaction tests on a simulated clock (knobs, buttons,
+threshold line, Undo / Redo, A / B, Listen, Bypass, value boxes, tooltips, menu, layout at the smallest and
+largest window, state); `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a
 temp folder. CI runs the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI
-test on both and the installer test on Windows; a failure in any of them stops the release.
+test on both and the installer test on Windows; a failure in any of them stops the release. The VST3
+measurements on both platforms download the published 1.1.1 build and pass it as the fourth argument (this
+step has not run on GitHub at the time of writing; the comparison was run on Windows against a local build
+of the 1.1.1 sources).
 
 ## Changes in 1.2.0
 
@@ -103,7 +108,10 @@ Fixed (reproduced on 1.1.1 first and now covered by a test, except the last two)
 - One Inf sample in the input left that channel's output NaN for good, also with Bypass on or Mix at 0 %;
   one NaN froze the Auto Gain amount; one huge finite sample (1e30) wrecked the output for seconds.
 - `reset()` was not implemented: after a host reset the delay lines, the gain reduction and the Auto Gain
-  amount carried on from the earlier audio.
+  amount carried on from the earlier audio. (A `reset()` that arrives while audio is running, just after
+  Bypass was switched on, is left out: JUCE's Audio Unit wrapper sends one when the host sets the Audio Unit's
+  bypass property, and clearing there would break the 20 ms bypass fade. Tested in-process, not in an Audio
+  Unit host.)
 - The window size was saved but every window opened at the minimum size. A state loaded while the window is
   open no longer changes the size that is saved next.
 - Value boxes: an emptied box or text without a number set the parameter to 0; `-6,5` was read as −65.

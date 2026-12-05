@@ -7,6 +7,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cmath>
+#include <functional>
 #include <iostream>
 
 #include "../Source/PluginEditor.h"
@@ -109,53 +110,134 @@ int main (int argc, char* argv[])
         raw.processBlock (buf, m);
         check ("processBlock before prepareToPlay returns, audio untouched", buf.getMagnitude (0, 300), 0.25f, 0.0f);
     }
-    // reset() (what a host calls between two renders without prepareToPlay): nothing of the earlier audio is left
+    // reset() (what a host calls between two renders without prepareToPlay): nothing of the earlier audio is left.
+    // (A VST3 host's reset re-prepares the plug-in, so check_hanami's "--reset" runs reach reset() itself only
+    // in the Audio Unit: this is the test of reset() for every format.)
+    {
+        struct Setting { const char* name; const char* id; float value; const char* id2; float value2; };
+        const Setting settings[] = { { "Mix 50 %, Auto Gain", "mix", 0.5f, "autogain", 1.0f },
+                                     { "Bypass", "bypass", 1.0f, "mix", 1.0f },
+                                     { "Listen Delta", "listen", 0.5f, "mix", 1.0f },
+                                     { "Listen Harmonics", "listen", 1.0f, "mix", 0.7f },
+                                     { "Harmonics 200 %, Bypass", "harm", 1.0f, "bypass", 1.0f } };
+        for (const auto& st : settings)
+        {
+            auto make = [&]
+            {
+                auto p = std::make_unique<HanamiAudioProcessor>();
+                p->setPlayConfigDetails (2, 2, sr, block);
+                p->apvts.getParameter ("thresh")->setValueNotifyingHost (0.3f);
+                p->apvts.getParameter (st.id)->setValueNotifyingHost (st.value);
+                p->apvts.getParameter (st.id2)->setValueNotifyingHost (st.value2);
+                p->prepareToPlay (sr, block);
+                return p;
+            };
+            auto used = make(), fresh = make();
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < 200; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        buf.setSample (c, i, 0.8f * (float) std::sin (0.1 * (k * block + i)));
+                used->processBlock (buf, m);
+            }
+            check1 (String (st.name) + ": the earlier audio came out (the test has something to forget)", buf.getMagnitude (0, block) > 1.0e-4f);
+            used->reset();
+            AudioBuffer<float> a (2, block), b (2, block);
+            a.clear();
+            b.clear();
+            used->processBlock (a, m);
+            fresh->processBlock (b, m);
+            check (String (st.name) + ": silence after reset(): nothing left of the earlier audio (peak)", a.getMagnitude (0, block), 0.0f, 0.0f);
+            float diff = 0.0f;
+            for (int k = 0; k < 40; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const float v = 0.5f * (float) std::sin (0.07 * (k * block + i));
+                        a.setSample (c, i, v);
+                        b.setSample (c, i, v);
+                    }
+                used->processBlock (a, m);
+                fresh->processBlock (b, m);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        diff = jmax (diff, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+            }
+            check (String (st.name) + ": after reset() the same audio gives the output of a new instance (max difference)", diff, 0.0f, 0.0f);
+            check (String (st.name) + ": auto gain starts again after reset()", used->autoGainDb.load() - fresh->autoGainDb.load(), 0.0f, 0.0f);
+        }
+    }
+    // reset() while the audio is running, right after Bypass was switched on. (JUCE's Audio Unit wrapper does
+    // this when the host bypasses the plug-in through the Audio Unit's bypass property.) The switch has to stay
+    // the 20 ms cross-fade it is without the reset(): no gap, no jump.
     {
         auto make = [&]
         {
             auto p = std::make_unique<HanamiAudioProcessor>();
             p->setPlayConfigDetails (2, 2, sr, block);
             p->apvts.getParameter ("thresh")->setValueNotifyingHost (0.3f);
-            p->apvts.getParameter ("mix")->setValueNotifyingHost (0.5f);
             p->apvts.getParameter ("autogain")->setValueNotifyingHost (1.0f);
             p->prepareToPlay (sr, block);
             return p;
         };
-        auto used = make(), fresh = make();
-        AudioBuffer<float> buf (2, block);
-        MidiBuffer m;
-        for (int k = 0; k < 200; ++k)
-        {
-            for (int c = 0; c < 2; ++c)
-                for (int i = 0; i < block; ++i)
-                    buf.setSample (c, i, 0.8f * (float) std::sin (0.1 * (k * block + i)));
-            used->processBlock (buf, m);
-        }
-        used->reset();
+        auto withReset = make(), without = make();
+        const int lat = withReset->getLatencySamples();
         AudioBuffer<float> a (2, block), b (2, block);
-        a.clear();
-        b.clear();
-        used->processBlock (a, m);
-        fresh->processBlock (b, m);
-        check ("silence after reset(): nothing left of the earlier audio (peak)", a.getMagnitude (0, block), 0.0f, 0.0f);
-        float diff = 0.0f;
-        for (int k = 0; k < 40; ++k)
+        MidiBuffer m;
+        auto feed = [&] (int k)
         {
             for (int c = 0; c < 2; ++c)
                 for (int i = 0; i < block; ++i)
                 {
-                    const float v = 0.5f * (float) std::sin (0.07 * (k * block + i));
+                    const float v = 0.8f * (float) std::sin (0.1 * (k * block + i));
                     a.setSample (c, i, v);
                     b.setSample (c, i, v);
                 }
-            used->processBlock (a, m);
-            fresh->processBlock (b, m);
-            for (int c = 0; c < 2; ++c)
+            withReset->processBlock (a, m);
+            without->processBlock (b, m);
+        };
+        float steadyJump = 0.0f, last = 0.0f;
+        for (int k = 0; k < 400; ++k)
+        {
+            feed (k);
+            if (k >= 300)
                 for (int i = 0; i < block; ++i)
-                    diff = jmax (diff, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+                {
+                    if (k > 300 || i > 0)
+                        steadyJump = jmax (steadyJump, std::abs (a.getSample (0, i) - last));
+                    last = a.getSample (0, i);
+                }
         }
-        check ("after reset() the same audio gives the output of a new instance (max difference)", diff, 0.0f, 0.0f);
-        check ("auto gain starts again after reset()", used->autoGainDb.load() - fresh->autoGainDb.load(), 0.0f, 0.0f);
+        const float agBefore = withReset->autoGainDb.load();
+        withReset->apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+        without->apvts.getParameter ("bypass")->setValueNotifyingHost (1.0f);
+        withReset->reset();
+        float diff = 0.0f, jump = 0.0f, headPeak = 0.0f, dryErr = 0.0f;
+        for (int k = 400; k < 406; ++k)
+        {
+            feed (k);
+            for (int i = 0; i < block; ++i)
+            {
+                const int pos = (k - 400) * block + i;
+                diff = jmax (diff, std::abs (a.getSample (0, i) - b.getSample (0, i)), std::abs (a.getSample (1, i) - b.getSample (1, i)));
+                jump = jmax (jump, std::abs (a.getSample (0, i) - last));
+                last = a.getSample (0, i);
+                if (pos < lat)
+                    headPeak = jmax (headPeak, std::abs (a.getSample (0, i)));
+                if (k == 405)
+                    dryErr = jmax (dryErr, std::abs (a.getSample (0, i) - 0.8f * (float) std::sin (0.1 * (k * block + i - lat))));
+            }
+        }
+        check1 ("Bypass on + reset() while playing: no gap in the first " + String (lat) + " samples (peak " + String (headPeak, 3) + ")", headPeak > 0.05f);
+        check1 ("  ... no jump: largest step " + String (jump, 4) + " against " + String (steadyJump, 4) + " before the switch, input sine "
+                    + String (0.8f * 0.1f, 4), jump <= jmax (steadyJump, 0.8f * 0.1f) * 1.05f);
+        check ("  ... the same output as the switch without reset() (max difference)", diff, 0.0f, 0.0f);
+        check ("  ... 60 ms later the output is the input, delayed by the latency (max error)", dryErr, 0.0f, 1.0e-6f);
+        check ("  ... the Auto Gain amount is kept (dB)", withReset->autoGainDb.load() - agBefore, 0.0f, 0.2f);
+        check1 ("  ... (the Auto Gain amount was not 0 dB: " + String (agBefore, 2) + " dB)", agBefore > 0.5f);
     }
 
     auto proc = std::make_unique<HanamiAudioProcessor>();
@@ -338,35 +420,34 @@ int main (int argc, char* argv[])
     // ---------------------------------------------------------------- Undo / Redo
     say ("Undo / Redo:");
     {
-        // every way of changing a setting is one step, and Undo works immediately after it
-        const float t0 = get ("thresh");
-        dragKnob (hed->getThreshKnob(), 30.0f);
-        const float t1 = get ("thresh");
-        check1 ("Threshold knob dragged with the mouse changes the value", std::abs (t1 - t0) > 1.0f);
-        proc->undo();
-        check ("Undo after the knob drag", get ("thresh"), t0, 0.001f);
-        proc->redo();
-        check ("Redo after the knob drag", get ("thresh"), t1, 0.001f);
-        proc->undo();
-
-        hed->getRatioButton (0).onClick();
-        proc->undo();
-        check ("Undo after a ratio button (1.5:1 -> back to 4:1)", get ("ratio"), 2.0f, 0.0f);
-        proc->redo();
-        check ("Redo -> 1.5:1", get ("ratio"), 0.0f, 0.0f);
-        proc->undo();
-
-        press (hed->getAutoGainButton());
-        check ("Auto Gain button switches the parameter on", get ("autogain"), 1.0f, 0.0f);
-        proc->undo();
-        check ("Undo after Auto Gain", get ("autogain"), 0.0f, 0.0f);
-
-        typeInto (hed->getKneeKnob(), "17.5");
-        check ("typing 17.5 into the Knee box", get ("knee"), 17.5f, 0.001f);
-        proc->undo();
-        check ("Undo after typing a value", get ("knee"), 6.0f, 0.001f);
-
+        // Every way of changing a setting is one step, and Undo works immediately after it. A different
+        // control (Harmonics, typed) is moved first each time: one Undo must then take back the later move
+        // only. (Starting from a state that is already in the history would pass whether or not the move
+        // itself was recorded.)
+        auto oneStep = [&] (const String& what, const String& id, const std::function<void()>& move)
+        {
+            typeInto (hed->getHarmKnob(), "130");
+            const float before = get (id);
+            const int steps = proc->getHistorySizeForTesting();
+            move();
+            const float after = get (id);
+            check1 (what + " changes the value (" + String (before, 2) + " -> " + String (after, 2) + ")", std::abs (after - before) > 1.0e-3f);
+            check (what + " adds one undo step", (float) (proc->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+            proc->undo();
+            check ("  Undo takes back that move", get (id), before, 0.001f);
+            check ("  ... and not the move before it (Harmonics still 130 %)", get ("harm"), 130.0f, 0.001f);
+            proc->redo();
+            check ("  Redo brings it back", get (id), after, 0.001f);
+            proc->undo();
+            proc->undo();
+            check ("  second Undo: Harmonics back to 100 %", get ("harm"), 100.0f, 0.001f);
+        };
+        oneStep ("Threshold knob dragged with the mouse", "thresh", [&] { dragKnob (hed->getThreshKnob(), 30.0f); });
+        oneStep ("ratio button 1.5:1", "ratio", [&] { hed->getRatioButton (0).onClick(); });
+        oneStep ("Auto Gain button", "autogain", [&] { press (hed->getAutoGainButton()); });
+        oneStep ("typing 17.5 into the Knee box", "knee", [&] { typeInto (hed->getKneeKnob(), "17.5"); });
         // mouse wheel: there is no mouse-down, the step comes from the parameter gesture
+        oneStep ("mouse wheel on the Mix knob", "mix", [&]
         {
             auto& sl = hed->getMixKnob().getSlider();
             const auto c = sl.getLocalBounds().getCentre().toFloat();
@@ -377,10 +458,39 @@ int main (int argc, char* argv[])
             wheel.isSmooth = false;
             wheel.isInertial = false;
             sl.mouseWheelMove (mouse (sl, c, c, false), wheel);
-            const float wheeled = get ("mix");
-            check1 ("mouse wheel on the Mix knob changes the value", wheeled < 99.9f);
+        });
+        oneStep ("threshold line dragged in the graph", "thresh", [&]
+        {
+            auto& gv = hed->getGraph();
+            const Point<float> a { gv.testPlot().getCentreX(), gv.testYForDb (get ("thresh")) };
+            const Point<float> b = a + Point<float> (0.0f, 30.0f);
+            gv.mouseDown (mouse (gv, a, a, false));
+            gv.mouseDrag (mouse (gv, b, a, true));
+            gv.mouseUp (mouse (gv, b, a, true));
+        });
+
+        // moves of one control that follow each other within 0.4 s are one step (so a run of wheel notches is):
+        // two ratio buttons pressed one straight after the other
+        {
+            typeInto (hed->getHarmKnob(), "130");
+            const int steps = proc->getHistorySizeForTesting();
+            const auto t0 = Time::getMillisecondCounter();
+            hed->getRatioButton (1).onClick();
+            hed->getRatioButton (3).onClick();
+            if (Time::getMillisecondCounter() - t0 < 300)
+            {
+                check ("two ratio buttons within 0.4 s add one undo step", (float) (proc->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+                proc->undo();
+                check ("  one Undo: back to 4:1, Harmonics still 130 %", get ("ratio") * 1000.0f + get ("harm"), 2130.0f, 0.001f);
+            }
+            else
+            {
+                say ("  (skipped: the two clicks were not within 0.4 s on this machine)");
+                while (get ("ratio") != 2.0f)
+                    proc->undo();
+            }
             proc->undo();
-            check ("Undo after the mouse wheel", get ("mix"), 100.0f, 0.001f);
+            check ("  Harmonics back to 100 %", get ("harm"), 100.0f, 0.001f);
         }
 
         // several steps, then all the way back and forward again

@@ -44,8 +44,16 @@ jobs:
       - name: Apple Audio Unit validation (auval)
         run: auval -v aufx Hnm1 Rply
 
-      - name: Measurements, VST3 (curve, ratios, harmonics, aliasing, timing, gain, bypass, auto gain ...)
-        run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost build/Hanami_artefacts/Release/VST3/Hanami.vst3 work_vst3
+      # the published 1.1.1 build: check_hanami compares the output with it sample for sample and exchanges states
+      - name: Hanami 1.1.1 release (baseline for the measurements)
+        run: |
+          mkdir -p baseline
+          curl -fsSL https://github.com/Osamuyuu/hanami/releases/download/v1.1.1/Hanami-mac.zip -o baseline/Hanami-mac.zip
+          ditto -x -k baseline/Hanami-mac.zip baseline
+          test -d baseline/Hanami-mac/Hanami.vst3
+
+      - name: Measurements, VST3 (curve, ratios, harmonics, aliasing, timing, gain, bypass, auto gain ..., against 1.1.1)
+        run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost build/Hanami_artefacts/Release/VST3/Hanami.vst3 work_vst3 baseline/Hanami-mac/Hanami.vst3
 
       - name: Measurements, AU
         run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost ~/Library/Audio/Plug-Ins/Components/Hanami.component work_au
@@ -93,8 +101,17 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 4
 
-      - name: Measurements, VST3
-        run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost.exe build/Hanami_artefacts/Release/VST3/Hanami.vst3 work_vst3
+      # the published 1.1.1 build: check_hanami compares the output with it sample for sample and exchanges states
+      - name: Hanami 1.1.1 release (baseline for the measurements)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force baseline | Out-Null
+          Invoke-WebRequest https://github.com/Osamuyuu/hanami/releases/download/v1.1.1/Hanami-windows.zip -OutFile baseline/Hanami-windows.zip
+          Expand-Archive baseline/Hanami-windows.zip -DestinationPath baseline
+          if (-not (Test-Path baseline/Hanami-windows/Hanami.vst3)) { throw "no Hanami.vst3 in the 1.1.1 zip" }
+
+      - name: Measurements, VST3 (against 1.1.1)
+        run: python tests/check_hanami.py build/HanamiHost_artefacts/Release/HanamiHost.exe build/Hanami_artefacts/Release/VST3/Hanami.vst3 work_vst3 baseline/Hanami-windows/Hanami.vst3
 
       - name: UI snapshot and interaction test
         run: build/HanamiUiShot_artefacts/Release/HanamiUiShot.exe ui_win

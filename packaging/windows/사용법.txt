@@ -31,6 +31,7 @@ Hanami v1.2.0 — 컴프레서 (VST3, Windows 64bit)
                Bypass와 Listen은 A/B를 바꿔도 그대로. 두 벌 모두 프로젝트에 저장됨
   Copy to B/A  지금 세팅을 반대쪽에 복사
   Undo / Redo  노브 · 버튼 · 숫자 입력 · Threshold 선 · A/B 전환을 한 단계씩 되돌리기 / 다시 하기
+               같은 컨트롤을 0.4초 안에 이어서 움직이면 한 단계로 묶임 (휠을 연달아 굴릴 때, Ratio 버튼을 연달아 누를 때)
                Bypass와 Listen은 되돌리기 대상이 아님. 프로젝트를 다시 열면 기록은 비어 있음
   Listen       Off = 평소 출력
                Delta = Hanami가 바꾼 부분만 (출력에서 원음을 뺀 소리). Auto Gain이 켜져 있으면 그 보정분도 들어감

@@ -135,12 +135,26 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         hpD[c] = hpW[c] = hp;
     }
     agA = 1.0 - std::exp (-(double) kAgBlock / (sampleRate * kAgTauS));
-    reset();
+    resetState();
 }
 
 // Everything that remembers earlier audio starts again from silence and from the current settings.
 // Hosts call this between two renders (VST3 setProcessing (false), Audio Unit Reset) without prepareToPlay().
 void HanamiAudioProcessor::reset()
+{
+    // Not every reset() comes between two renders. JUCE's Audio Unit wrapper also calls it while the audio is
+    // running, right after the host has switched Bypass on through the Audio Unit's bypass property. Clearing
+    // the delayed input and jumping the bypass fade there would turn the 20 ms cross-fade into a gap of one
+    // latency and a click. So while Bypass is on but the fade towards it has not finished, nothing is reset:
+    // the audio carries on as it does when Bypass is switched by its parameter.
+    // (A host that switches Bypass on between two renders and then resets gets that fade at the start of the
+    // next render instead; with Bypass on before the earlier render ended, everything is cleared as usual.)
+    if (rawBypass->load() > 0.5f && ! bypassSettled.load())
+        return;
+    resetState();
+}
+
+void HanamiAudioProcessor::resetState()
 {
     if (oversampling == nullptr)
         return;
@@ -167,6 +181,7 @@ void HanamiAudioProcessor::reset()
     sSolo.setCurrentAndTargetValue (listen == (int) Listen::harmonics ? 1.0f : 0.0f);
     agHold = 0;
     resetAutoGain();
+    bypassSettled.store (rawBypass->load() > 0.5f);
 }
 
 void HanamiAudioProcessor::resetAutoGain() noexcept
@@ -244,6 +259,7 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
 
     for (int c = 0; c < nCh; ++c)
         storeMax (outPeak[c], buffer.getMagnitude (c, 0, n));
+    bypassSettled.store (! sBypass.isSmoothing() && sBypass.getCurrentValue() >= 1.0f);
     blockCount.fetch_add (1);
 }
 

@@ -396,6 +396,8 @@ check("NaN sample with Auto Gain on: the correction keeps following the material
 
 # ---------------------------------------------------------------- 10) host reset, tail
 print("10) host reset() between two renders / tail")
+# A VST3 host's reset() switches the plug-in off and on again, which prepares it afresh: the plug-in's own reset()
+# is reached this way only in the Audio Unit. HanamiUiShot calls reset() directly, in every format.
 loud_end = np.concatenate([voice[:fs * 3] * 0.2, voice[:fs * 2]])
 for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"}), ("Auto Gain", {"Auto Gain": "@1"})):
     Pr = dict(COMMON, Threshold="-30", Ratio="8:1", Release="500", **extra_p)
@@ -403,7 +405,7 @@ for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"})
     _, y2, lat, out = run("reset_b_" + label[:3], loud_end, fs, Pr, extra=["--reset"])
     dev = float(np.max(np.abs(y1 - y2)))
     head = float(np.max(np.abs(y1[:200] - y2[:200])))
-    check(f"render after the host's reset() = first render, {label}", "reset() called" in out and dev < 1e-7,
+    check(f"render after the host's reset() (VST3: prepared again, AU: reset()) = first render, {label}", "reset() called" in out and dev < 1e-7,
           f"max difference {dev:.1e} (first 200 samples {head:.1e})")
 
 for label, amp, T, rel in (("default release", 0.5, "-40", "100"), ("hot signal, release 500 ms", 1.0, "-20", "500")):
@@ -450,11 +452,19 @@ print("   200 %, 9 kHz, 20 dB: folded 3rd/4th/5th: " + ", ".join(f"{v:.1f} dB" f
 check("Harmonics 200 %: no folded harmonics above -70 dB", max(aliases.values()) < -70.0)
 
 
-def click(y, pos, lat_, fs_, span=0.05):
-    """Largest sample-to-sample jump around a switch, against the largest one anywhere else (1 = no click)."""
+def click(y, switches, lat_, fs_, span=0.05):
+    """Largest sample-to-sample jump around the switches against the largest one in the settled signal between
+    them (1 = no click). The first half second is left out of the settled part: the test tone starts at full
+    level there, before the compressor has pulled it down, which is the largest jump in the whole file.
+    Also returns the peak of what the switches put above 12 kHz (the tone and its harmonics stay below 6 kHz)."""
     d = np.abs(np.diff(y, axis=0)).max(axis=1)
-    a, b = int(pos + lat_ - 16), int(pos + lat_ + span * fs_)
-    return float(d[a:b].max() / max(np.delete(d, np.s_[a:b]).max(), 1e-12))
+    around = np.zeros(len(d), dtype=bool)
+    for pos in switches:
+        around[int(pos + lat_ - 16):int(pos + lat_ + span * fs_)] = True
+    settled = ~around
+    settled[:fs_ // 2] = False
+    top = np.abs(sosfilt(butter(8, 12000, btype="high", fs=fs_, output="sos"), y[:, 0]))
+    return float(d[around].max() / max(d[settled].max(), 1e-12)), float(top[1:][around].max())
 
 
 hp = butter(8, 12000, btype="high", fs=fs, output="sos")
@@ -511,8 +521,9 @@ for mode in ("Delta", "Harmonics"):
     err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
     check(f"Bypass with Listen {mode} = the input delayed", err < 1e-6, f"max error {err:.1e}")
     x, y, lat, _ = run("lis_sw_" + mode, tone1, fs, Ph, extra=at(fs, "Listen", mode) + at(2 * fs, "Listen", "Off"))
-    c = max(click(y, fs, lat, fs), click(y, 2 * fs, lat, fs))
-    check(f"switching Listen {mode} on and off does not click", c < 1.2, f"largest jump x{c:.2f} of the steady signal's")
+    c, top = click(y, (fs, 2 * fs), lat, fs)
+    check(f"switching Listen {mode} on and off does not click", c < 1.05 and db(top) < -70.0,
+          f"largest jump x{c:.3f} of the settled signal's, above 12 kHz {db(top):.1f} dBFS at the switches")
 
 # ---------------------------------------------------------------- 13) against Hanami 1.1.1
 if BASELINE:

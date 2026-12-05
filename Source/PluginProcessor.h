@@ -101,6 +101,7 @@ private:
     };
 
     void processChunk (juce::AudioBuffer<float>&, int start, int n, int nCh) noexcept;
+    void resetState();
     void resetAutoGain() noexcept;
     void updateAutoGain() noexcept;
 
@@ -117,6 +118,7 @@ private:
     juce::AudioBuffer<float> dryRing, dryNow;   // the input delayed by the oversampling latency
     int dryPos = 0;
     juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix, sDelta, sSolo;
+    std::atomic<bool> bypassSettled { false };   // the output is the bypassed input in full (the fade to Bypass is over)
     int agHold = 0;   // samples left during which the auto-gain measurement stays frozen (Listen: Harmonics)
 
     // auto gain: slow K-weighted loudness match of the output to the dry input (same as Tamer)
