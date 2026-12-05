@@ -395,9 +395,12 @@ check("NaN sample with Auto Gain on: the correction keeps following the material
       f"level 11 s later {d_db:+.2f} dB against the clean run")
 
 # ---------------------------------------------------------------- 10) host reset, tail
-print("10) host reset() between two renders / tail")
-# JUCE's VST3 hosting resets a plug-in by switching processing and the plug-in off and on again: the plug-in's
-# reset() is called, but prepareToPlay() follows, so this does not show what reset() does on its own.
+print("10) host reset between two renders / tail")
+# How HanamiHost resets the plug-in between the two renders (read in the JUCE 9.0.6 sources):
+# - VST3: JUCE's VST3 hosting switches processing and the plug-in off and on again. The plug-in's reset() is called,
+#   but prepareToPlay() follows, so this does not show what reset() does on its own.
+# - Audio Unit: JUCE's Audio Unit hosting has no reset() of its own, so HanamiHost calls AudioUnitReset on the
+#   Audio Unit, which JUCE's Audio Unit wrapper hands to the plug-in's reset() alone.
 # HanamiUiShot calls reset() directly.
 loud_end = np.concatenate([voice[:fs * 3] * 0.2, voice[:fs * 2]])
 for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"}), ("Auto Gain", {"Auto Gain": "@1"})):
@@ -406,8 +409,9 @@ for label, extra_p in (("Mix 50 %", {"Mix": "50"}), ("Bypass", {"Bypass": "@1"})
     _, y2, lat, out = run("reset_b_" + label[:3], loud_end, fs, Pr, extra=["--reset"])
     dev = float(np.max(np.abs(y1 - y2)))
     head = float(np.max(np.abs(y1[:200] - y2[:200])))
-    check(f"render after the host's reset() = first render, {label}", "reset() called" in out and dev < 1e-7,
-          f"max difference {dev:.1e} (first 200 samples {head:.1e})")
+    how = next((l for l in out.splitlines() if l.startswith(("reset()", "AudioUnitReset()"))), "no reset")
+    check(f"render after the host's reset = first render, {label}", how.endswith(" called after the first pass") and dev < 1e-7,
+          f"{how.replace(' after the first pass', '')}; max difference {dev:.1e} (first 200 samples {head:.1e})")
 
 for label, amp, T, rel in (("default release", 0.5, "-40", "100"), ("hot signal, release 500 ms", 1.0, "-20", "500")):
     stop = np.concatenate([sine(fs, 1000, 1.0, amp), np.zeros(fs * 3)])

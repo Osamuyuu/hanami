@@ -83,9 +83,10 @@ and the installer says so.
 ratios, harmonic amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing,
 attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %),
 stereo link, silence and extreme settings, host block sizes, sample rates, the plug-in state, the latency figure,
-Inf / NaN / oversized input samples, a host reset between two renders (JUCE's VST3 hosting, which `HanamiHost`
+Inf / NaN / oversized input samples, a host reset between two renders (VST3: JUCE's VST3 hosting, which `HanamiHost`
 uses, calls the plug-in's `reset()` and then prepares it again, so this does not show what `reset()` does on its
-own), the reported tail, the Harmonics amount
+own; Audio Unit: JUCE's Audio Unit hosting has no reset of its own, so `HanamiHost` calls `AudioUnitReset`, which
+JUCE's Audio Unit wrapper hands to the plug-in's `reset()` alone), the reported tail, the Harmonics amount
 (0 / 50 / 100 / 200 %, aliasing at 200 %), Listen (Delta + input = output, harmonics only, Auto Gain held)
 and, given a 1.1.1 build as a fourth argument, sample-for-sample equality with 1.1.1 at the default settings
 and state exchange in both directions.
@@ -98,7 +99,8 @@ A / B, Listen, Bypass, value boxes, tooltips, menu, layout at the smallest and l
 the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI test on both and the
 installer test on Windows; a failure in any of them stops the release. The VST3 measurements on both platforms
 download the published 1.1.1 build and pass it as the fourth argument (this step has not run on GitHub at the time
-of writing; the comparison was run on Windows against a local build of the 1.1.1 sources).
+of writing; the comparison was run on Windows against a local build of the 1.1.1 sources). The Audio Unit reset
+in `HanamiHost` has not been built or run on macOS at the time of writing.
 
 ## Changes in 1.2.0
 

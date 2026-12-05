@@ -88,6 +88,7 @@ if(HANAMI_BUILD_TOOLS)
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     if(APPLE)
         target_compile_definitions(HanamiHost PRIVATE JUCE_PLUGINHOST_AU=1)
+        target_sources(HanamiHost PRIVATE tools/HanamiHostAU.cpp)   # AudioUnitReset for "--reset"
         target_link_libraries(HanamiHost PRIVATE "-framework CoreAudioKit")
     endif()
     target_compile_options(HanamiHost PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

@@ -120,8 +120,9 @@ int main (int argc, char* argv[])
         check ("processBlock before prepareToPlay returns, audio untouched", buf.getMagnitude (0, 300), 0.25f, 0.0f);
     }
     // reset() (what a host calls between two renders without prepareToPlay): nothing of the earlier audio is left.
-    // (JUCE's VST3 hosting prepares the plug-in again right after its reset(), so check_hanami's "--reset" runs do
-    // not show what reset() does on its own: this is the test of reset().)
+    // (JUCE's VST3 hosting prepares the plug-in again right after its reset(), so check_hanami's VST3 "--reset" runs
+    // do not show what reset() does on its own; its Audio Unit run resets through AudioUnitReset, but only on macOS.
+    // This is the test of reset() on every platform.)
     {
         struct Setting { const char* name; const char* id; float value; const char* id2; float value2; };
         const Setting settings[] = { { "Mix 50 %, Auto Gain", "mix", 0.5f, "autogain", 1.0f },

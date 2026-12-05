@@ -1,9 +1,10 @@
-// Test host: loads the built VST3 through JUCE's VST3 hosting, sets parameters by name,
+// Test host: loads the built VST3 (on macOS also the Audio Unit) through JUCE's plug-in hosting, sets parameters by name,
 // processes a WAV with fixed or random block sizes, writes a float WAV, optional state round trip.
 // usage: HanamiHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sidechain.wav]
 //        [--reset] [--at SAMPLE Name=Value ...] [--save-state FILE] [--load-state FILE]
-// --reset       processes the input once, calls reset() on the plug-in (what a host does between two renders),
-//               then processes it again and writes that second pass
+// --reset       processes the input once, resets the plug-in, then processes it again and writes that second pass.
+//               VST3: reset() of JUCE's VST3 hosting, which calls the plug-in's reset() and then prepares it again.
+//               Audio Unit: AudioUnitReset (tools/HanamiHostAU.cpp), as JUCE's Audio Unit hosting has no reset().
 // --at          changes a parameter while processing, at the first block that starts at or after SAMPLE
 // --save-state  writes the plug-in state to FILE after processing; --load-state restores FILE before the
 //               parameters given on the command line are set, and lists every parameter value
@@ -15,6 +16,12 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+
+#if JUCE_MAC
+int hanamiHostResetAudioUnit (void* audioUnit);   // tools/HanamiHostAU.cpp: AudioUnitReset, returns its OSStatus
+#else
+static int hanamiHostResetAudioUnit (void*) { return -1; }   // there are no Audio Units to host here
+#endif
 
 using namespace juce;
 
@@ -189,8 +196,20 @@ int main (int argc, char* argv[])
     {
     if (pass == 1)
     {
-        inst->reset();
-        say ("reset() called after the first pass");
+        if (auto* au = inst->getAudioUnitClient())
+        {
+            // the Audio Unit instance's reset() would be AudioProcessor::reset(), which does nothing
+            const int err = hanamiHostResetAudioUnit (au->getAudioUnitHandle());
+            say (err == 0 ? String ("AudioUnitReset() called after the first pass")
+                          : "AudioUnitReset() failed: error " + String (err));
+        }
+        else
+        {
+            // JUCE's VST3 hosting: setProcessing (false) (the plug-in's reset()), setActive (false / true)
+            // (releaseResources(), prepareToPlay()), setProcessing (true)
+            inst->reset();
+            say ("reset() called after the first pass");
+        }
     }
     rng.seed (1234);
     for (int pos = 0; pos < len;)
