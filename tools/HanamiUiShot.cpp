@@ -611,6 +611,22 @@ int main (int argc, char* argv[])
     // ---------------------------------------------------------------- Undo / Redo
     say ("Undo / Redo:");
     {
+        // the host carries out what Redo would do: Redo has nothing left, and leaves no empty step behind that would
+        // take back the host's next move
+        {
+            typeInto (hed->getKnob (6), "5");
+            proc->undo();
+            check1 ("Gain typed, Undo: Redo is there", proc->canRedo());
+            setP ("gain", 5.0f);
+            check1 ("  the host sets the same Gain: nothing to redo", ! proc->canRedo());
+            proc->redo();
+            setP ("gain", 8.0f);
+            check1 ("  ... Redo all the same, then the host moves Gain on: nothing to undo", ! proc->canUndo());
+            proc->undo();
+            check ("  ... Gain stays where the host put it", get ("gain"), 8.0f, 0.001f);
+            setP ("gain", 0.0f);
+            fakeMs += 1000;
+        }
         // Every way of changing a setting is one step, and Undo works immediately after it. A different
         // control (Harmonics, typed) is moved first each time: one Undo must then take back the later move
         // only. (Starting from a state that is already in the history would pass whether or not the move
@@ -865,6 +881,24 @@ int main (int argc, char* argv[])
             let (50.0f, shift);
             check ("  ... one gesture (begun * 10 + ended)", (float) (g.begun * 10 + g.ended), 11.0f, 0.0f);
             check ("  ... one undo step (the Redo step of the drag before is gone)", (float) (proc->getHistorySizeForTesting() - steps), 0.0f, 0.0f);
+            proc->undo();
+            check ("  ... Undo takes it back", get ("thresh"), -30.0f, 0.001f);
+            fakeMs += 1000;
+            // far past the end stop, then Shift: the knob comes back at once, not after ten times the way past it
+            down (plain);
+            drag (500.0f, plain);
+            check ("a drag far past the end: at the end", prm->getValue(), 1.0f, 0.0f);
+            check ("  ... with Shift 40 px back: a tenth of 40 px below the end", drag (460.0f, shift) + v0, 1.0f - 0.016f, tol);
+            let (460.0f, shift);
+            proc->undo();
+            fakeMs += 1000;
+            // Ctrl (Cmd): the same as Shift, not JUCE's own mode, which moves the mouse when it ends
+            const ModifierKeys ctrl (ModifierKeys::commandModifier);
+            down (plain);
+            check ("Ctrl in the middle of a drag: 20 px plain", drag (20.0f, plain), 0.080f, tol);
+            check ("  ... 20 px more with Ctrl", drag (40.0f, ctrl), 0.088f, tol);
+            check ("  ... Ctrl let go: no jump", drag (40.0f, plain), 0.088f, tol);
+            let (40.0f, plain);
             proc->undo();
             check ("  ... Undo takes it back", get ("thresh"), -30.0f, 0.001f);
             prm->removeListener (&g);

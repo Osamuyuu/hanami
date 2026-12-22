@@ -128,7 +128,8 @@ Fixed (each reproduced on 1.2.0 or shown by a test that fails there, except wher
 - A window opened after loud audio showed the peaks gathered since the last one was closed.
 - The graph's input level could drop to the floor for a moment when the host hands over blocks in bursts (found by
   reading and in a model, not seen in a host): the three peaks are now published together at the end of the block.
-- Copy, an A / B switch and its Undo / Redo did not tell the host that the saved state had changed.
+- Copy, an A / B switch and its Undo / Redo did not tell a VST3 host that the saved state had changed. (JUCE 9.0.6 does
+  not pass this on to an Audio Unit host.)
 - Parameters handed VST3 hosts their unit twice, in the value text and in the units field. In a host's own text field
   Ratio took only the exact names (`8` became 1.5:1), and text without a number became 0. Gain read `-0.0 dB`.
 - A parameter value that is not a number (a damaged state) made the whole output NaN and was saved again; it is now
@@ -136,7 +137,7 @@ Fixed (each reproduced on 1.2.0 or shown by a test that fails there, except wher
 - `설치.bat` / `제거.bat` replaced or removed the rest of the bundle around a plug-in file that was in use; they now find
   that out first and touch nothing. A single file named `Hanami.vst3` in place of the bundle folder is handled.
 
-New: Shift-drag on the knobs moves them a tenth as far; the gear menu shows the version. The README and the manuals now
+New: Shift-drag (or Ctrl / Cmd) on the knobs moves them a tenth as far; the gear menu shows the version. The README and the manuals now
 describe what Auto Gain and the oversampling really do (neither has changed).
 
 The output is that of 1.2.0 and 1.1.1 bit for bit (126 renders of the measurement suite compared with 1.2.0 on Windows).

@@ -291,6 +291,10 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     for (int start = 0; start < n; start += maxBlock)
         gr = juce::jmax (gr, processChunk (buffer, start, juce::jmin (maxBlock, n - start), nCh));
 
+    float outMag[kMaxChannels] {};
+    for (int c = 0; c < nCh; ++c)
+        outMag[c] = buffer.getMagnitude (c, 0, n);
+
     // The editor empties the three peaks whenever blockCount has moved. They are stored together, right before it
     // moves. (Stored as the block went along, the input peak first, a display update in the middle of the last
     // block of a burst took that block's input peak away; the update that followed the end of the block then
@@ -298,7 +302,7 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     for (int c = 0; c < nCh; ++c)
     {
         storeMax (inPeak[c], inMag[c]);
-        storeMax (outPeak[c], buffer.getMagnitude (c, 0, n));
+        storeMax (outPeak[c], outMag[c]);
     }
     storeMax (grPeak, gr);
     bypassSettled.store (! sBypass.isSmoothing() && sBypass.getCurrentValue() >= 1.0f);
@@ -565,8 +569,12 @@ bool HanamiAudioProcessor::canUndo() const
 
 bool HanamiAudioProcessor::canRedo() const
 {
+    const auto cur = captureSettings();
     const juce::ScopedLock sl (compareLock);
-    return ! redoStack.empty();
+    for (const auto& s : redoStack)
+        if (! s.nothingToDo (cur))
+            return true;
+    return false;
 }
 
 void HanamiAudioProcessor::undo()
@@ -592,10 +600,14 @@ void HanamiAudioProcessor::undo()
 
 void HanamiAudioProcessor::redo()
 {
+    const auto cur = captureSettings();
     int slotBefore = 0;
     Settings target;
     {
         const juce::ScopedLock sl (compareLock);
+        // (as in undo(): a step the host has carried out meanwhile would only leave an empty step for Undo)
+        while (! redoStack.empty() && redoStack.back().nothingToDo (cur))
+            redoStack.pop_back();
         if (redoStack.empty())
             return;
         target = redoStack.back();

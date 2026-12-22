@@ -7,29 +7,44 @@
 #include "HanamiLookAndFeel.h"
 #include "PluginProcessor.h"
 
-/** A knob that moves a tenth as far while Shift is held (as the threshold line does). */
+/** A knob that moves a tenth as far while Shift is held (as the threshold line does); Ctrl / Cmd does the same. */
 class FineSlider : public juce::Slider
 {
 public:
+    FineSlider()
+    {
+        // not JUCE's own Ctrl + drag: it hides the mouse and puts it back somewhere else, a jump for the code below
+        setVelocityModeParameters (1.0, 1, 0.0, false);
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
-        lastPos = fedPos = e.position;
+        downPos = lastPos = fedPos = e.position;
+        downProportion = valueToProportionOfLength (getValue());
         juce::Slider::mouseDown (e);
     }
 
     // juce::Slider works the value out from the distance to where the mouse went down. It is handed a position
     // that follows the mouse, by a tenth of each movement while Shift is down: pressing Shift or letting it go in
-    // the middle of a drag changes the speed from there on, and the knob never jumps.
+    // the middle of a drag changes the speed from there on, and the knob never jumps. What a drag went past the end
+    // stop is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
     void mouseDrag (const juce::MouseEvent& e) override
     {
         const auto step = e.position - lastPos;
+        const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
         lastPos = e.position;
-        fedPos += step * (e.mods.isShiftDown() ? 0.1f : 1.0f);
+        if (fine)
+        {
+            const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
+            fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
+        }
+        fedPos += step * (fine ? 0.1f : 1.0f);
         juce::Slider::mouseDrag (e.withNewPosition (fedPos));
     }
 
 private:
-    juce::Point<float> lastPos, fedPos;
+    juce::Point<float> downPos, lastPos, fedPos;     // the mouse (at the press, last), and the position juce::Slider gets
+    double downProportion = 0.0;                     // where the knob was at the press
 };
 
 /** Rotary knob with an editable value box above and a name below. */
