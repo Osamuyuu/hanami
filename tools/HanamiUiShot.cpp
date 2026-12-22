@@ -4,14 +4,20 @@
 // processor's own millisecond clock (Undo steps, a reset() during the fade to Bypass) is replaced by fakeMs below
 // wherever a check depends on it, and mouse-wheel events carry made-up times: no check depends on the wall clock
 // or on how fast the machine is.
-// (settle() is the one real wait: it lets a dismissed menu window close, and no check depends on how long that takes.)
+// (settle() is the one real wait: it runs the message loop so that a dismissed menu is deleted, and no check depends
+// on how long that takes.) Nothing is shown on the desktop: the editors are never added to it, and the gear menu is
+// opened inside a component of the test's own.
 // usage: HanamiUiShot out_prefix
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -20,17 +26,50 @@ using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
+#if JUCE_WINDOWS
+std::vector<std::string> hanamiToolArguments();   // tools/HanamiHostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    StringArray a;
+   #if JUCE_WINDOWS
+    for (const auto& s : hanamiToolArguments())
+        a.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        a.add (String::fromUTF8 (argv[i]));
+   #endif
+    return a;
+}
+
+// not Inf, not NaN: by bit pattern, as the plug-in tests it (no compiler option can optimise that away)
+static bool isNumber (float v)
+{
+    uint32 u;
+    std::memcpy (&u, &v, sizeof (u));
+    return (u & 0x7f800000u) != 0x7f800000u;
+}
+
 // the processors' clock in these tests: it moves only when a test moves it
 static uint32 fakeMs = 5000000;
 static uint32 fakeClock() { return fakeMs; }
 
+static int picturesNotWritten = 0;
 static void savePng (Component& c, const File& f)
 {
     auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
     f.deleteFile();
     FileOutputStream os (f);
     PNGImageFormat png;
-    png.writeImageToStream (img, os);
+    const bool written = os.openedOk() && png.writeImageToStream (img, os);
+    os.flush();
+    if (! written || os.getStatus().failed())
+    {
+        ++picturesNotWritten;
+        say ("CANNOT WRITE " + f.getFullPathName());
+        return;
+    }
     say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
 }
 
@@ -76,8 +115,9 @@ struct GestureCounter : AudioProcessorParameter::Listener
 int main (int argc, char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
-    if (argc < 2) { say ("usage: HanamiUiShot out_prefix"); return 1; }
-    const String prefix (argv[1]);
+    const auto args = commandLine (argc, argv);
+    if (args.size() < 2) { say ("usage: HanamiUiShot out_prefix"); return 1; }
+    const String prefix (args[1]);
 
     // the theme choice the test saves goes to a temp file, never to the user's real settings
     say ("real theme settings file (not touched): " + hanami::ThemeManager::getSettingsFile().getFullPathName());
@@ -455,13 +495,24 @@ int main (int argc, char* argv[])
         sl.mouseDrag (mouse (sl, c + Point<float> (0.0f, -pixelsUp), c, true));
         sl.mouseUp (mouse (sl, c + Point<float> (0.0f, -pixelsUp), c, true));
     };
-    auto typeInto = [&] (HanamiKnob& k, const String& typed)
+    // Type into a knob's value box and end it the way the keyboard does. (Label::hideEditor (false) is not that:
+    // it takes the text after it has told the editor's owner that the box closes, Enter and a lost focus before.
+    // Hanami 1.2.0 threw every typed value away, and this test, which ended with hideEditor (false), did not see it.)
+    enum class End { enter, focusLost, escape };
+    auto deliver = [] { MessageManager::getInstance()->runDispatchLoopUntil (20); };   // the text editor posts these keys as messages to itself
+    auto typeInto = [&] (HanamiKnob& k, const String& typed, End end = End::enter)
     {
         auto& box = k.getValueLabel();
         box.showEditor();
         if (auto* te = box.getCurrentTextEditor())
+        {
             te->setText (typed, false);
-        box.hideEditor (false);   // what Enter or clicking elsewhere does
+            if (end == End::focusLost)
+                te->focusLost (Component::focusChangedByMouseClick);
+            else
+                te->keyPressed (KeyPress (end == End::enter ? KeyPress::returnKey : KeyPress::escapeKey));
+        }
+        deliver();
     };
     auto glyphWidth = [] (const Font& f, const String& s) { return GlyphArrangement::getStringWidth (f, s); };
 
@@ -710,8 +761,115 @@ int main (int argc, char* argv[])
             setP ("gain", (float) (k % 5));
         }
         check ("600 automation moves on two parameters add no undo steps", (float) (proc->getHistorySizeForTesting() - before), 0.0f, 0.0f);
+
+        // A step belongs to the control that was moved: Undo and Redo leave alone what the host moves meanwhile
+        // (automation, a controller), go on to the earlier steps while it keeps moving, and send the host nothing
+        // about a control nobody touched.
+        {
+            GestureCounter onThresh;
+            proc->apvts.getParameter ("thresh")->addListener (&onThresh);
+            fakeMs += 1000;
+            typeInto (hed->getHarmKnob(), "130");
+            setP ("thresh", -20.0f);
+            setP ("gain", 4.0f);
+            fakeMs += 1000;
+            dragKnob (hed->getKneeKnob(), 25.0f);
+            const float kneeMoved = get ("knee");
+            setP ("thresh", -24.0f);
+            setP ("gain", 2.0f);
+            hed->getUndoButton().onClick();
+            check ("host moves Threshold and Gain after a Knee drag, Undo: Knee back", get ("knee"), 6.0f, 0.001f);
+            check ("  ... Threshold stays where the host put it", get ("thresh"), -24.0f, 0.001f);
+            check ("  ... and so does Gain", get ("gain"), 2.0f, 0.001f);
+            check ("  ... nothing is sent to the host about Threshold (gestures)", (float) (onThresh.begun + onThresh.ended), 0.0f, 0.0f);
+            setP ("gain", 3.0f);
+            check1 ("the host keeps moving Gain: Redo stays offered", proc->canRedo());
+            hed->getUndoButton().onClick();
+            check ("  ... and the next Undo reaches the step before: Harmonics back to 100 %", get ("harm"), 100.0f, 0.001f);
+            check ("  ... Threshold and Gain still as the host left them", get ("thresh") * 10.0f + get ("gain"), -237.0f, 0.001f);
+            check1 ("  ... nothing left to undo, and the button says so", ! proc->canUndo() && ! hed->getUndoButton().isEnabled());
+            setP ("thresh", -21.0f);
+            check1 ("a host move alone gives Undo nothing to do", ! proc->canUndo());
+            hed->getRedoButton().onClick();
+            setP ("gain", 1.0f);
+            hed->getRedoButton().onClick();
+            check ("Redo x2 with a host move in between: Harmonics 130 %, Knee as dragged", get ("harm") * 100.0f + get ("knee"), 13000.0f + kneeMoved, 0.01f);
+            check ("  ... Threshold and Gain as the host left them", get ("thresh") * 10.0f + get ("gain"), -209.0f, 0.001f);
+            check ("  ... still nothing sent about Threshold (gestures)", (float) (onThresh.begun + onThresh.ended), 0.0f, 0.0f);
+
+            // a click that changes nothing (the ratio button that is lit already) is no step, also not later, once
+            // the host has moved that control; and it does not cost the Redo steps
+            hed->getUndoButton().onClick();
+            fakeMs += 1000;
+            hed->getRatioButton (2).onClick();
+            check1 ("the lit ratio button clicked after an Undo: Redo stays offered", hed->getRedoButton().isEnabled());
+            setP ("ratio", 0.0f);
+            hed->getUndoButton().onClick();
+            check ("  ... the host moves the ratio, Undo: Harmonics back, the ratio left alone", get ("ratio") * 1000.0f + get ("harm"), 100.0f, 0.001f);
+            setP ("ratio", 2.0f);
+            check1 ("  ... nothing left to undo", ! proc->canUndo());
+
+            // wheel notches there and back again are no step; the next notch is one of its own, not part of an older step
+            fakeMs += 1000;
+            hed->getRatioButton (3).onClick();
+            fakeMs += 1000;
+            hed->getRatioButton (1).onClick();
+            fakeMs += 100;
+            hed->getRatioButton (3).onClick();
+            fakeMs += 100;
+            hed->getRatioButton (0).onClick();
+            proc->undo();
+            check ("4:1 -> 8:1, pause, 2:1 and straight back, then 1.5:1; one Undo: 8:1", get ("ratio"), 3.0f, 0.0f);
+            proc->undo();
+            check ("  ... the second: 4:1", get ("ratio"), 2.0f, 0.0f);
+            check1 ("  ... nothing left to undo", ! proc->canUndo());
+            fakeMs += 1000;
+            proc->apvts.getParameter ("thresh")->removeListener (&onThresh);
+        }
         setP ("thresh", -30.0f);
         setP ("gain", 0.0f);
+
+        // Shift held: a knob moves a tenth as far, from the moment Shift goes down until it is let go, without a jump
+        say ("Shift + drag on a knob:");
+        {
+            auto& sl = hed->getThreshKnob().getSlider();
+            const auto c = sl.getLocalBounds().getCentre().toFloat();
+            auto* prm = proc->apvts.getParameter ("thresh");
+            const float v0 = prm->getValue();
+            GestureCounter g;
+            prm->addListener (&g);
+            const ModifierKeys plain, shift (ModifierKeys::shiftModifier);
+            auto down = [&] (ModifierKeys m) { sl.mouseDown (mouse (sl, c, c, false, m)); };
+            auto drag = [&] (float up, ModifierKeys m) { sl.mouseDrag (mouse (sl, c + Point<float> (0.0f, -up), c, true, m)); return prm->getValue() - v0; };
+            auto let = [&] (float up, ModifierKeys m) { sl.mouseUp (mouse (sl, c + Point<float> (0.0f, -up), c, true, m)); };
+            const float tol = 0.002f;   // Threshold moves in 0.1 dB steps (0.0012 of the travel)
+
+            down (plain);
+            check ("a plain 40 px drag moves 40/250 of the travel", drag (40.0f, plain), 0.160f, tol);
+            let (40.0f, plain);
+            proc->undo();
+            fakeMs += 1000;
+            down (shift);
+            check ("the same with Shift: a tenth of it", drag (40.0f, shift), 0.016f, tol);
+            let (40.0f, shift);
+            proc->undo();
+            fakeMs += 1000;
+            g.begun = g.ended = 0;
+            const int steps = proc->getHistorySizeForTesting();
+            down (plain);
+            check ("one drag: 20 px plain", drag (20.0f, plain), 0.080f, tol);
+            check ("  ... 20 px more with Shift", drag (40.0f, shift), 0.088f, tol);
+            check ("  ... Shift let go, mouse not moved: no jump", drag (40.0f, plain), 0.088f, tol);
+            check ("  ... 10 px more without Shift", drag (50.0f, plain), 0.128f, tol);
+            check ("  ... Shift pressed again, mouse not moved: no jump", drag (50.0f, shift), 0.128f, tol);
+            let (50.0f, shift);
+            check ("  ... one gesture (begun * 10 + ended)", (float) (g.begun * 10 + g.ended), 11.0f, 0.0f);
+            check ("  ... one undo step (the Redo step of the drag before is gone)", (float) (proc->getHistorySizeForTesting() - steps), 0.0f, 0.0f);
+            proc->undo();
+            check ("  ... Undo takes it back", get ("thresh"), -30.0f, 0.001f);
+            prm->removeListener (&g);
+            fakeMs += 1000;
+        }
 
         // Bypass is not a setting: Undo leaves it alone
         setP ("bypass", 1.0f);
@@ -719,6 +877,45 @@ int main (int argc, char* argv[])
         proc->undo();
         check ("Undo with Bypass on: Knee back, Bypass still on", get ("knee") + get ("bypass"), 7.0f, 0.001f);
         setP ("bypass", 0.0f);
+    }
+
+    // The A / B slots are saved with the project but are no parameters: the host must be told when they change, or it
+    // may close the project without offering to save. A processor of its own, listened to the way a wrapper does.
+    say ("telling the host about A / B:");
+    {
+        struct HostSide : AudioProcessorListener
+        {
+            int stateChanged = 0;
+            void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+            void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { stateChanged += d.nonParameterStateChanged ? 1 : 0; }
+        } host;
+        HanamiAudioProcessor p;
+        p.setClockForTesting (fakeClock);
+        p.addListener (&host);
+        auto stateNow = [&] { MemoryBlock mb; p.getStateInformation (mb); return mb; };
+        // (told, state changed): each action changes what is saved, and none of them moves a parameter
+        auto told = [&] (const String& what, const std::function<void()>& action)
+        {
+            const int before = host.stateChanged;
+            const auto s0 = stateNow();
+            action();
+            check1 (what + " changes what is saved", stateNow() != s0);
+            check1 ("  ... and the host is told (" + String (host.stateChanged - before) + "x)", host.stateChanged > before);
+        };
+        told ("switch to the empty slot B", [&] { p.setActiveSlot (1); });
+        told ("Undo of that switch", [&] { p.undo(); });
+        told ("Redo of it", [&] { p.redo(); });
+        auto* gain = p.apvts.getParameter ("gain");
+        gain->setValueNotifyingHost (gain->convertTo0to1 (3.0f));   // B differs from A now
+        told ("Copy to A", [&] { p.copyActiveSlotToOther(); });
+        const int before = host.stateChanged;
+        gain->beginChangeGesture();
+        gain->setValueNotifyingHost (gain->convertTo0to1 (5.0f));
+        gain->endChangeGesture();
+        p.undo();
+        check ("a knob move and its Undo are parameter edits: nothing extra is sent", (float) (host.stateChanged - before), 0.0f, 0.0f);
+        check ("  (the Undo did take the move back)", gain->convertFrom0to1 (gain->getValue()), 3.0f, 0.001f);
+        p.removeListener (&host);
     }
 
     // ---------------------------------------------------------------- Bypass button
@@ -850,8 +1047,11 @@ int main (int argc, char* argv[])
         setP ("thresh", -25.0f);
         ticks (1);
         check1 ("the box stays open while the parameter moves", box.getCurrentTextEditor() != nullptr);
-        box.hideEditor (true);
-        checkText ("... and shows the current value once it is closed", box.getText(), "-25.0 dB");
+        if (te != nullptr)
+            te->keyPressed (KeyPress (KeyPress::escapeKey));
+        deliver();
+        check1 ("... Esc closes it", box.getCurrentTextEditor() == nullptr);
+        checkText ("... and it shows the current value once it is closed", box.getText(), "-25.0 dB");
 
         setP ("mix", 80.0f);
         typeInto (hed->getMixKnob(), "");
@@ -861,7 +1061,21 @@ int main (int argc, char* argv[])
         check ("letters typed -> still 80 %", get ("mix"), 80.0f, 0.001f);
         typeInto (hed->getMixKnob(), "55");
         check ("55 typed -> 55 %", get ("mix"), 55.0f, 0.001f);
+        typeInto (hed->getMixKnob(), "45", End::focusLost);
+        check ("45 typed, then a click elsewhere -> 45 %", get ("mix"), 45.0f, 0.001f);
+        checkText ("  the box shows it", hed->getMixKnob().getValueLabel().getText(), "45 %");
+        typeInto (hed->getMixKnob(), "20", End::escape);
+        check ("20 typed, then Esc -> still 45 %", get ("mix"), 45.0f, 0.001f);
+        checkText ("  the box shows 45 % again", hed->getMixKnob().getValueLabel().getText(), "45 %");
         setP ("mix", 100.0f);
+        // Gain moves in finer steps than its box shows: the shown text must never become the value
+        setP ("gain", 3.14f);
+        typeInto (hed->getKnob (6), "7");
+        check ("Gain 3.14 dB, 7 typed -> 7 dB", get ("gain"), 7.0f, 0.001f);
+        setP ("gain", 3.14f);
+        typeInto (hed->getKnob (6), "7", End::escape);
+        check ("Gain 3.14 dB, 7 typed, Esc -> still 3.14 dB", get ("gain"), 3.14f, 0.001f);
+        setP ("gain", 0.0f);
         typeInto (hed->getThreshKnob(), "-6,5");
         check ("Threshold \"-6,5\" (decimal comma) -> -6.5 dB", get ("thresh"), -6.5f, 0.001f);
         typeInto (hed->getThreshKnob(), String (CharPointer_UTF8 ("\xe2\x88\x92" "18")));
@@ -881,6 +1095,75 @@ int main (int argc, char* argv[])
         setP ("attack", 5.0f);
         setP ("mix", 100.0f);
         setP ("release", 120.0f);
+    }
+
+    // ---------------------------------------------------------------- parameter texts as a host is given them
+    // A host that has a field of its own for a parameter converts the typed text with the parameter's
+    // getValueForText() (VST3: getParamValueByString), which moves nothing. A processor of its own: nothing here
+    // touches the window under test.
+    say ("parameter texts:");
+    {
+        HanamiAudioProcessor tp;
+        auto param = [&] (const char* id) { return tp.apvts.getParameter (id); };
+        auto set = [&] (const char* id, float v) { param (id)->setValueNotifyingHost (param (id)->convertTo0to1 (v)); };
+        auto typedValue = [&] (const char* id, const String& typed) { return param (id)->convertFrom0to1 (param (id)->getValueForText (typed)); };
+        auto typedName = [&] (const char* id, const String& typed) { return param (id)->getText (param (id)->getValueForText (typed), 100); };
+
+        set ("ratio", 1.0f);   // 2:1, so that "left where it is" is neither the default (4:1) nor the first ratio (1.5:1)
+        for (const auto* t : { "8", "8:1 ", " 8 : 1", "8/1", "8:1" })
+            checkText (String ("Ratio typed as \"") + t + "\"", typedName ("ratio", t), "8:1");
+        checkText ("Ratio typed as \"1.5\"", typedName ("ratio", "1.5"), "1.5:1");
+        checkText ("Ratio typed as \"4:1\"", typedName ("ratio", "4:1"), "4:1");
+        checkText ("Ratio typed as \"3\" (half way between 2 and 4): the lower one", typedName ("ratio", "3"), "2:1");
+        checkText ("Ratio typed as \"6.5\": the nearest, 8:1", typedName ("ratio", "6.5"), "8:1");
+        set ("ratio", 3.0f);
+        checkText ("Ratio at 8:1, \"abc\" typed: stays 8:1", typedName ("ratio", "abc"), "8:1");
+        checkText ("Ratio at 8:1, nothing typed: stays 8:1", typedName ("ratio", ""), "8:1");
+        check ("  ... and none of this moved the parameter (index)", param ("ratio")->convertFrom0to1 (param ("ratio")->getValue()), 3.0f, 0.0f);
+
+        set ("listen", 2.0f);
+        checkText ("Listen typed as \"delta\"", typedName ("listen", "delta"), "Delta");
+        set ("listen", 1.0f);
+        checkText ("Listen typed as \" HARMONICS \"", typedName ("listen", " HARMONICS "), "Harmonics");
+        checkText ("Listen on Delta, \"x\" typed: stays Delta", typedName ("listen", "x"), "Delta");
+
+        set ("thresh", -30.0f);
+        for (const auto* t : { "abc", "", "dB", "-" })
+            check (String ("Threshold at -30 dB, \"") + t + "\" typed (no number): stays -30 dB", typedValue ("thresh", t), -30.0f, 0.001f);
+        check ("Threshold typed as \"-18\"", typedValue ("thresh", "-18"), -18.0f, 0.001f);
+        check ("Threshold typed as \"-6,5\" (decimal comma)", typedValue ("thresh", "-6,5"), -6.5f, 0.001f);
+        check ("Threshold typed as \"-12.5 dB\" (with its unit)", typedValue ("thresh", "-12.5 dB"), -12.5f, 0.001f);
+        set ("mix", 80.0f);
+        check ("Mix at 80 %, nothing typed: stays 80 %", typedValue ("mix", ""), 80.0f, 0.001f);
+        check ("Mix typed as \"55 %\"", typedValue ("mix", "55 %"), 55.0f, 0.001f);
+
+        // a value that rounds to zero is written without a minus sign
+        auto gainText = [&] (float v) { set ("gain", v); return param ("gain")->getCurrentValueAsText(); };
+        checkText ("Gain -0.03 dB", gainText (-0.03f), "0.0 dB");
+        checkText ("Gain -0.04 dB", gainText (-0.04f), "0.0 dB");
+        checkText ("Gain -0.06 dB still shows its sign", gainText (-0.06f), "-0.1 dB");
+        checkText ("Gain 0.04 dB", gainText (0.04f), "0.0 dB");
+        checkText ("Gain -12 dB", gainText (-12.0f), "-12.0 dB");
+
+        // The value text ends in the unit. A parameter that also hands the host a unit label (VST3: the units
+        // field) is printed as "-18.0 dB dB" by a host that shows both.
+        int seen = 0, twice = 0;
+        String which;
+        for (auto* p : tp.getParameters())
+        {
+            ++seen;
+            const auto label = p->getLabel();
+            bool both = false;
+            for (float v : { 0.0f, 0.5f, 1.0f })
+                both = both || (label.isNotEmpty() && p->getText (v, 100).trimEnd().endsWith (label));
+            if (both)
+            {
+                ++twice;
+                which << " " << p->getName (100);
+            }
+        }
+        check ("all eleven parameters looked at", (float) seen, 11.0f, 0.0f);
+        check ("parameters that report their unit twice (value text and unit label):" + which, (float) twice, 0.0f, 0.0f);
     }
 
     // ---------------------------------------------------------------- tooltips, menu
@@ -911,20 +1194,31 @@ int main (int argc, char* argv[])
         savePng (*ed, File (prefix + "_sakura_tooltip.png"));
         hed->getTooltipWindow().hideTip();
 
-        // the gear menu is a window of its own: it must come up with the plug-in's colours, not JUCE's
-        const int before = Desktop::getInstance().getNumComponents();
-        hed->showSettingsMenu();
-        int menus = 0, themed = 0;
-        for (int i = before; i < Desktop::getInstance().getNumComponents(); ++i)
+        // The gear menu is not a child of the editor: it must come up with the plug-in's colours, not JUCE's.
+        // Opened the way the gear button does it, the menu (and its shadow) would be real windows on the desktop
+        // of whoever runs this test. So it is opened inside a component that is on no screen and has JUCE's
+        // default look: only the menu's own look can give it the theme's colours there.
         {
-            if (Desktop::getInstance().getComponent (i)->getName() != "menu")   // (the other new window is its shadow)
-                continue;
-            ++menus;
-            themed += sameColour (Desktop::getInstance().getComponent (i)->findColour (PopupMenu::backgroundColourId), hanami::pal().popupBg) ? 1 : 0;
+            Component stage;
+            stage.setSize (ed->getWidth(), ed->getHeight());
+            const int before = Desktop::getInstance().getNumComponents();
+            hed->showSettingsMenu (&stage);
+            int menus = 0, themed = 0;
+            for (auto* c : stage.getChildren())
+            {
+                if (c->getName() != "menu")
+                    continue;
+                ++menus;
+                themed += sameColour (c->findColour (PopupMenu::backgroundColourId), hanami::pal().popupBg) ? 1 : 0;
+            }
+            check ("gear menu opens (menus inside the test's own parent component)", (float) menus, 1.0f, 0.0f);
+            check1 ("gear menu opens in the theme's colours (" + String (themed) + " of " + String (menus) + " menus)", menus > 0 && themed == menus);
+            check ("  ... and put no window on the desktop (windows more than before)",
+                   (float) (Desktop::getInstance().getNumComponents() - before), 0.0f, 0.0f);
+            PopupMenu::dismissAllActiveMenus();
+            settle();
+            check ("  ... the dismissed menu is gone from its parent (children left)", (float) stage.getNumChildComponents(), 0.0f, 0.0f);
         }
-        check1 ("gear menu opens in the theme's colours (" + String (themed) + " of " + String (menus) + " menu windows)", menus > 0 && themed == menus);
-        PopupMenu::dismissAllActiveMenus();
-        settle();
     }
 
     // ---------------------------------------------------------------- closing the window in the middle of a drag
@@ -950,6 +1244,60 @@ int main (int argc, char* argv[])
         ed.reset (proc->createEditorIfNeeded());
         hed = dynamic_cast<HanamiAudioProcessorEditor*> (ed.get());
         hed->useManualClockForTesting();
+    }
+
+    // A clicked button must not keep the keyboard: juce::Button answers Enter with another click.
+    {
+        int buttons = 0, wanting = 0;
+        for (auto* c : ed->getChildren())
+            if (auto* b = dynamic_cast<Button*> (c))
+            {
+                ++buttons;
+                wanting += b->getWantsKeyboardFocus() ? 1 : 0;
+            }
+        check ("buttons in the window (gear, A, B, Copy, Undo, Redo, three Listen, Bypass, four Ratio, Auto Gain)", (float) buttons, 15.0f, 0.0f);
+        check ("  ... that want the keyboard focus", (float) wanting, 0.0f, 0.0f);
+        check1 ("  ... and none is where the focus goes when the window gets it",
+                dynamic_cast<Button*> (KeyboardFocusTraverser().getDefaultComponent (ed.get())) == nullptr);
+    }
+
+    // What came in while no window was open is not "the last 1.5 s": a new window starts its displays from now.
+    // A processor and window of their own.
+    {
+        HanamiAudioProcessor p;
+        p.setPlayConfigDetails (2, 2, sr, block);
+        p.apvts.getParameter ("thresh")->setValueNotifyingHost (p.apvts.getParameter ("thresh")->convertTo0to1 (-30.0f));
+        p.apvts.getParameter ("ratio")->setValueNotifyingHost (1.0f);   // 8:1
+        p.prepareToPlay (sr, block);
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer m;
+        int pos = 0;
+        auto tone = [&] (float level, double seconds)
+        {
+            for (int k = 0; k < jmax (1, (int) (seconds * sr) / block); ++k)
+            {
+                for (int i = 0; i < block; ++i, ++pos)
+                    for (int c = 0; c < 2; ++c)
+                        buf.setSample (c, i, level * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * pos / sr));
+                p.processBlock (buf, m);
+            }
+        };
+        tone (0.9f, 1.0);
+        tone (0.01f, 0.5);
+        std::unique_ptr<AudioProcessorEditor> e2 (p.createEditorIfNeeded());
+        auto* h2 = dynamic_cast<HanamiAudioProcessorEditor*> (e2.get());
+        h2->useManualClockForTesting();
+        h2->tick (1000.0);
+        check1 ("opened after loud audio, nothing new yet: IN meter and graph at the floor (" + String (h2->getMeters().testIn (0), 1) + " / "
+                    + String (h2->getGraph().testLatestIn(), 1) + " dB)",
+                h2->getMeters().testIn (0) <= -90.0f && h2->getGraph().testLatestIn() <= -90.0f);
+        check ("  ... GR meter", h2->getMeters().testGr(), 0.0f, 0.0f);
+        tone (0.01f, 0.0);
+        h2->tick (1017.0);
+        check ("  ... with the next block IN shows the level now (dB)", h2->getMeters().testIn (0), -40.0f, 1.0f);
+        check ("  ... the graph too (dB)", h2->getGraph().testLatestIn(), -40.0f, 1.0f);
+        check1 ("  ... GR below 0.5 dB", h2->getMeters().testGr() < 0.5f);
+        closeEditor (p, e2);
     }
 
     // a DAW that hands over audio in bursts (large buffer: 4 x 512 samples at once, then ~46 ms of nothing):
@@ -1125,9 +1473,12 @@ int main (int argc, char* argv[])
         const auto m = hed->createSettingsMenu();
         String s;
         for (PopupMenu::MenuItemIterator it (m); it.next();)
-            s << (it.getItem().isSectionHeader ? "#" : "") << it.getItem().text << (it.getItem().isTicked ? "*" : "") << "|";
-        say ("    menu: " + s);
-        check1 ("menu Theme / Sakura (ticked) / Dark", s == "#Theme|Sakura*|Dark|");
+        {
+            const auto& item = it.getItem();
+            s << (item.isSeparator ? "-" : item.isSectionHeader ? "#" : item.isEnabled ? "" : "(off)") << item.text << (item.isTicked ? "*" : "") << "|";
+        }
+        checkText ("menu: Theme / Sakura (ticked) / Dark, then the version, which cannot be chosen", s,
+                   "#Theme|Sakura*|Dark|-|(off)Hanami " JucePlugin_VersionString "|");
     }
     hed->settingsMenuChosen (2);
     check1 ("Dark applied", drawnIn (*ed, hanami::ThemeId::Dark));
@@ -1228,6 +1579,157 @@ int main (int argc, char* argv[])
         check ("1.0 state: Harmonics at 100 %", get2 ("harm"), 100.0f, 1.0e-4f);
         check ("1.0 state: the other settings load", get2 ("thresh"), -27.5f, 1.0e-3f);
     }
+
+    // A parameter value that is not a number: from a damaged state, or from a host that sends NaN. It is read as
+    // the parameter's default, and a state never loads it. (Mix as NaN made every output sample NaN, also with
+    // Bypass on, and was saved again as "nan".) Processors of their own.
+    say ("values that are not numbers:");
+    {
+        const char* knobIds[] = { "thresh", "knee", "attack", "release", "harm", "mix", "gain" };
+        auto xmlOf = [] (const MemoryBlock& mb) { return AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize()); };
+        auto load = [] (HanamiAudioProcessor& p, const XmlElement& state)
+        {
+            MemoryBlock mb;
+            AudioProcessor::copyXmlToBinary (state, mb);
+            p.setStateInformation (mb.getData(), (int) mb.getSize());
+        };
+        // "nan" / "inf" anywhere in the state a processor writes (no element or attribute name holds either)
+        auto savesNotANumber = [&] (HanamiAudioProcessor& p)
+        {
+            MemoryBlock mb;
+            p.getStateInformation (mb);
+            const auto xml = xmlOf (mb);
+            const auto text = xml != nullptr ? xml->toString() : String ("nan");
+            return text.containsIgnoreCase ("nan") || text.containsIgnoreCase ("inf");
+        };
+        auto valueOf = [] (HanamiAudioProcessor& p, const char* id) { auto* prm = p.apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+        auto defaultOf = [] (HanamiAudioProcessor& p, const char* id) { auto* prm = p.apvts.getParameter (id); return prm->convertFrom0to1 (prm->getDefaultValue()); };
+        // half a second of a sine through the processor: true when every sample that comes out is a number and
+        // its second half is not silence (a gain that has gone to nothing takes 20 ms to fade)
+        auto rendersSound = [&] (HanamiAudioProcessor& p)
+        {
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            int notNumbers = 0;
+            float peak = 0.0f;
+            const int blocks = (int) (0.5 * sr) / block;
+            for (int k = 0; k < blocks; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        buf.setSample (c, i, 0.5f * (float) std::sin (0.06 * (k * block + i)));
+                p.processBlock (buf, m);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                    {
+                        if (! isNumber (buf.getSample (c, i)))
+                            ++notNumbers;
+                        else if (k >= blocks / 2)
+                            peak = jmax (peak, std::abs (buf.getSample (c, i)));
+                    }
+            }
+            return notNumbers == 0 && peak > 0.05f;
+        };
+        auto prepared = [&]
+        {
+            auto p = std::make_unique<HanamiAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, sr, block);
+            p->prepareToPlay (sr, block);
+            return p;
+        };
+
+        // a state none of whose seven knob values is at its default, slot B used (a copy of A)
+        HanamiAudioProcessor src;
+        const float srcValues[] = { -30.0f, 12.0f, 3.0f, 250.0f, 150.0f, 63.0f, 3.0f };
+        for (int i = 0; i < 7; ++i)
+            src.apvts.getParameter (knobIds[i])->setValueNotifyingHost (src.apvts.getParameter (knobIds[i])->convertTo0to1 (srcValues[i]));
+        src.setActiveSlot (1);
+        src.setActiveSlot (0);
+        MemoryBlock good;
+        src.getStateInformation (good);
+        check1 ("the state the cases start from holds no \"nan\" (the test can tell)", ! savesNotANumber (src));
+
+        // (a) "nan" as a parameter's value in the state: each knob in turn, then three at once
+        int wrongValue = 0, badSound = 0, savedAgain = 0, cases = 0;
+        auto stateCase = [&] (const StringArray& ids)
+        {
+            auto xml = xmlOf (good);
+            int changed = 0;
+            if (xml != nullptr)
+                if (auto* st = xml->getChildByName (src.apvts.state.getType()))
+                    for (auto* e : st->getChildIterator())
+                        if (ids.contains (e->getStringAttribute ("id")))
+                        {
+                            e->setAttribute ("value", "nan");
+                            ++changed;
+                        }
+            if (changed != ids.size())
+                return;   // the state was not built: the count of cases below shows it
+            ++cases;
+            auto p = prepared();
+            load (*p, *xml);
+            bool asWanted = true;
+            for (int i = 0; i < 7; ++i)
+            {
+                const float want = ids.contains (knobIds[i]) ? defaultOf (*p, knobIds[i]) : srcValues[i];
+                asWanted = asWanted && std::abs (valueOf (*p, knobIds[i]) - want) < 1.0e-3f;
+            }
+            wrongValue += asWanted ? 0 : 1;
+            badSound += rendersSound (*p) ? 0 : 1;
+            savedAgain += savesNotANumber (*p) ? 1 : 0;
+        };
+        for (const auto* id : knobIds)
+            stateCase ({ id });
+        stateCase ({ "mix", "gain", "thresh" });
+        check ("states with \"nan\" as a knob's value: eight built (each knob, then Mix + Gain + Threshold)", (float) cases, 8.0f, 0.0f);
+        check ("  ... that did not load that knob at its default and the others as saved", (float) wrongValue, 0.0f, 0.0f);
+        check ("  ... after which a sine does not come out as sound (a sample that is not a number, or silence)", (float) badSound, 0.0f, 0.0f);
+        check ("  ... that are saved again with \"nan\" in them", (float) savedAgain, 0.0f, 0.0f);
+
+        // (b) "nan" only in the slot that is not active: it must not be saved again, and switching to that slot
+        // must set the knob (a comparison with NaN is never true: the switch used to leave Mix where it was)
+        {
+            auto xml = xmlOf (good);
+            int changed = 0;
+            if (xml != nullptr)
+                if (auto* compare = xml->getChildByName ("Compare"))
+                    for (auto* slot : compare->getChildWithTagNameIterator ("Slot"))
+                        if (slot->getIntAttribute ("index", -1) == 1 && slot->hasAttribute ("mix"))
+                        {
+                            slot->setAttribute ("mix", "nan");
+                            ++changed;
+                        }
+            check ("state with Mix \"nan\" in slot B only: built", (float) changed, 1.0f, 0.0f);
+            auto p = prepared();
+            if (xml != nullptr)
+                load (*p, *xml);
+            check ("  ... loads on A with A's Mix (63 %)", (float) p->getActiveSlot() * 1000.0f + valueOf (*p, "mix"), 63.0f, 1.0e-3f);
+            check1 ("  ... is saved again without \"nan\"", ! savesNotANumber (*p));
+            p->setActiveSlot (1);
+            check ("  ... a switch to B sets Mix to its default, 100 %", valueOf (*p, "mix"), 100.0f, 1.0e-3f);
+            check ("  ... and B's other knobs as saved (Threshold -30 dB)", valueOf (*p, "thresh"), -30.0f, 1.0e-3f);
+            check1 ("  ... a sine comes out as sound", rendersSound (*p));
+        }
+
+        // (c) a host that sends NaN as a parameter's value while the plug-in runs: each knob in turn
+        {
+            int bad = 0;
+            for (const auto* id : knobIds)
+            {
+                auto p = prepared();
+                (void) rendersSound (*p);
+                p->apvts.getParameter (id)->setValueNotifyingHost (std::numeric_limits<float>::quiet_NaN());
+                bad += rendersSound (*p) ? 0 : 1;
+                p->reset();   // the values are read again from the parameters here
+                bad += rendersSound (*p) ? 0 : 1;
+            }
+            check ("NaN sent as the value of each knob in turn: renders that are not sound (not a number, or silence), of 14", (float) bad, 0.0f, 0.0f);
+        }
+    }
+
+    check ("pictures that could not be written", (float) picturesNotWritten, 0.0f, 0.0f);
+    // nothing this test opened (editors, tooltip, menu, value boxes) may be a window on the desktop of whoever runs it
+    check ("no window left on the desktop at the end (count)", (float) Desktop::getInstance().getNumComponents(), 0.0f, 0.0f);
 
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
 

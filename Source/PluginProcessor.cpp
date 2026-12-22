@@ -33,6 +33,14 @@ namespace
         float cur = slot.load();
         while (v > cur && ! slot.compare_exchange_weak (cur, v)) {}
     }
+
+    // A knob's value for the audio. A value that is not a number (a host that sends NaN; a state never loads one)
+    // is read as the knob's default: Mix as NaN would turn every output sample into NaN, also with Bypass on.
+    inline float numberOr (const std::atomic<float>* raw, float def) noexcept
+    {
+        const float v = raw->load();
+        return isFiniteSample (v) ? v : def;
+    }
 }
 
 HanamiAudioProcessor::HanamiAudioProcessor()
@@ -52,6 +60,19 @@ HanamiAudioProcessor::HanamiAudioProcessor()
     rawMix     = apvts.getRawParameterValue (pid::mix);
     rawHarm    = apvts.getRawParameterValue (pid::harm);
     rawListen  = apvts.getRawParameterValue (pid::listen);
+
+    auto defaultOf = [this] (const juce::String& id)
+    {
+        auto* rp = apvts.getParameter (id);
+        return rp->convertFrom0to1 (rp->getDefaultValue());
+    };
+    defThresh  = defaultOf (pid::thresh);
+    defKnee    = defaultOf (pid::knee);
+    defAttack  = defaultOf (pid::attack);
+    defRelease = defaultOf (pid::release);
+    defHarm    = defaultOf (pid::harm);
+    defMix     = defaultOf (pid::mix);
+    defGain    = defaultOf (pid::gain);
 
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
@@ -172,16 +193,16 @@ void HanamiAudioProcessor::resetState()
     dryPos = 0;
 
     const int listen = juce::roundToInt (rawListen->load());
-    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
-                    rawAttack->load(), rawRelease->load());
-    comp.setHarmonicAmount (rawHarm->load() / 100.0f);
+    comp.setParams (numberOr (rawThresh, defThresh), ratioForIndex (juce::roundToInt (rawRatio->load())), numberOr (rawKnee, defKnee),
+                    numberOr (rawAttack, defAttack), numberOr (rawRelease, defRelease));
+    comp.setHarmonicAmount (numberOr (rawHarm, defHarm) / 100.0f);
     comp.setHarmonicsOnly (listen == (int) Listen::harmonics);
     comp.reset();
 
-    sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
+    sGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (numberOr (rawGain, defGain)));
     sBypass.setCurrentAndTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
     sAuto.setCurrentAndTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
-    sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
+    sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, numberOr (rawMix, defMix)) / 100.0f);
     sDelta.setCurrentAndTargetValue (listen == (int) Listen::delta ? 1.0f : 0.0f);
     sSolo.setCurrentAndTargetValue (listen == (int) Listen::harmonics ? 1.0f : 0.0f);
     agHold = 0;
@@ -251,32 +272,43 @@ void HanamiAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     }
 
     const int listen = juce::roundToInt (rawListen->load());
-    comp.setParams (rawThresh->load(), ratioForIndex (juce::roundToInt (rawRatio->load())), rawKnee->load(),
-                    rawAttack->load(), rawRelease->load());
-    comp.setHarmonicAmount (rawHarm->load() / 100.0f);
+    comp.setParams (numberOr (rawThresh, defThresh), ratioForIndex (juce::roundToInt (rawRatio->load())), numberOr (rawKnee, defKnee),
+                    numberOr (rawAttack, defAttack), numberOr (rawRelease, defRelease));
+    comp.setHarmonicAmount (numberOr (rawHarm, defHarm) / 100.0f);
     comp.setHarmonicsOnly (listen == (int) Listen::harmonics);
     sDelta.setTargetValue (listen == (int) Listen::delta ? 1.0f : 0.0f);
     sSolo.setTargetValue (listen == (int) Listen::harmonics ? 1.0f : 0.0f);
-    sMix.setTargetValue (juce::jlimit (0.0f, 100.0f, rawMix->load()) / 100.0f);
-    sGain.setTargetValue (juce::Decibels::decibelsToGain (rawGain->load()));
+    sMix.setTargetValue (juce::jlimit (0.0f, 100.0f, numberOr (rawMix, defMix)) / 100.0f);
+    sGain.setTargetValue (juce::Decibels::decibelsToGain (numberOr (rawGain, defGain)));
     sBypass.setTargetValue (rawBypass->load() > 0.5f ? 1.0f : 0.0f);
     sAuto.setTargetValue (rawAuto->load() > 0.5f ? 1.0f : 0.0f);
 
+    float inMag[kMaxChannels] {};
     for (int c = 0; c < nCh; ++c)
-        storeMax (inPeak[c], buffer.getMagnitude (c, 0, n));
+        inMag[c] = buffer.getMagnitude (c, 0, n);   // before the audio is processed in place
 
+    float gr = 0.0f;
     for (int start = 0; start < n; start += maxBlock)
-        processChunk (buffer, start, juce::jmin (maxBlock, n - start), nCh);
+        gr = juce::jmax (gr, processChunk (buffer, start, juce::jmin (maxBlock, n - start), nCh));
 
+    // The editor empties the three peaks whenever blockCount has moved. They are stored together, right before it
+    // moves. (Stored as the block went along, the input peak first, a display update in the middle of the last
+    // block of a burst took that block's input peak away; the update that followed the end of the block then
+    // found none, and the graph's input level sat on the floor until the next burst.)
     for (int c = 0; c < nCh; ++c)
+    {
+        storeMax (inPeak[c], inMag[c]);
         storeMax (outPeak[c], buffer.getMagnitude (c, 0, n));
+    }
+    storeMax (grPeak, gr);
     bypassSettled.store (! sBypass.isSmoothing() && sBypass.getCurrentValue() >= 1.0f);
     lastBlockMs.store (nowMs());
     audioSeen.store (true);
     blockCount.fetch_add (1);
 }
 
-void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start, int n, int nCh) noexcept
+// Returns the largest gain reduction (dB) reached in the chunk.
+float HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start, int n, int nCh) noexcept
 {
     // 1) the dry input, delayed by the oversampling latency (bypass, the dry part of Mix, the auto-gain reference)
     const int ringLen = dryRing.getNumSamples();
@@ -311,7 +343,7 @@ void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int s
     auto up = oversampling->processSamplesUp (juce::dsp::AudioBlock<const float> (block));
     float* chans[kMaxChannels] = { up.getChannelPointer (0), nCh > 1 ? up.getChannelPointer (1) : nullptr };
     const int nUp = (int) up.getNumSamples();
-    storeMax (grPeak, comp.process (chans, nCh, nUp));
+    const float gr = comp.process (chans, nCh, nUp);
     if (osDelayLen > 0)
     {
         int pos = osDelayPos;
@@ -384,6 +416,7 @@ void HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int s
             out[i] = o;
         }
     }
+    return gr;
 }
 
 juce::AudioProcessorParameter* HanamiAudioProcessor::getBypassParameter() const
@@ -407,6 +440,14 @@ bool HanamiAudioProcessor::Settings::sameAs (const Settings& o) const noexcept
     return true;
 }
 
+bool HanamiAudioProcessor::Settings::nothingToDo (const Settings& now) const noexcept
+{
+    if (param < 0)
+        return sameAs (now);
+    const auto i = (size_t) param;
+    return slot == now.slot && i < values.size() && i < now.values.size() && std::abs (values[i] - now.values[i]) <= 1.0e-6f;
+}
+
 HanamiAudioProcessor::Settings HanamiAudioProcessor::captureSettings() const
 {
     Settings s;
@@ -418,11 +459,13 @@ HanamiAudioProcessor::Settings HanamiAudioProcessor::captureSettings() const
     return s;
 }
 
+// Sets the one control the step is about, or all of them and the slot (A / B switch).
 // Not called with compareLock held: setting a parameter calls into the host.
 void HanamiAudioProcessor::applySettings (const Settings& s)
 {
-    const auto current = captureSettings();
+    if (s.param < 0)
     {
+        const auto current = captureSettings();
         const juce::ScopedLock sl (compareLock);
         if (s.slot != activeSlot)
         {
@@ -432,7 +475,7 @@ void HanamiAudioProcessor::applySettings (const Settings& s)
     }
     applying = true;
     for (size_t i = 0; i < compareParams.size() && i < s.values.size(); ++i)
-        if (std::abs (compareParams[i]->getValue() - s.values[i]) > 1.0e-7f)
+        if ((s.param < 0 || i == (size_t) s.param) && std::abs (compareParams[i]->getValue() - s.values[i]) > 1.0e-7f)
         {
             compareParams[i]->beginChangeGesture();
             compareParams[i]->setValueNotifyingHost (s.values[i]);
@@ -446,17 +489,40 @@ void HanamiAudioProcessor::parameterGestureChanged (int parameterIndex, bool sta
     // gestures come from this plug-in's own controls; automation played by the host has none
     if (applying || ! juce::MessageManager::existsAndIsCurrentThread())
         return;
+    int param = -1;
+    for (size_t i = 0; i < compareParams.size(); ++i)
+        if (compareParams[i]->getParameterIndex() == parameterIndex)
+            param = (int) i;
+    if (param < 0)
+        return;
     const auto now = nowMs();
+    const float value = compareParams[(size_t) param]->getValue();
     if (starting)
     {
-        const bool sameMove = parameterIndex == lastGestureIndex && now - lastGestureEndMs < kSameGestureMs;
-        if (! sameMove || undoStack.empty())
-            markUndoStep();
+        gestureStartValue = value;
+        bool sameMove = param == lastGestureParam && now - lastGestureEndMs < kSameGestureMs;
+        {
+            const juce::ScopedLock sl (compareLock);
+            sameMove = sameMove && ! undoStack.empty() && undoStack.back().param == param;
+        }
+        if (! sameMove)
+            markUndoStep (param);
     }
     else
     {
-        lastGestureIndex = parameterIndex;
+        lastGestureParam = param;
         lastGestureEndMs = now;
+        const auto cur = captureSettings();
+        const juce::ScopedLock sl (compareLock);
+        if (std::abs (value - gestureStartValue) > 1.0e-6f)
+            redoStack.clear();   // the Redo steps no longer follow (a click that changes nothing leaves them)
+        // A move that ends where it began is no step. (Left in the history, it would come to life as soon as the
+        // host moved the control: Undo would light up and take the host's move back.)
+        if (! undoStack.empty() && undoStack.back().param == param && undoStack.back().nothingToDo (cur))
+        {
+            undoStack.pop_back();
+            lastGestureParam = -1;
+        }
     }
 }
 
@@ -465,11 +531,15 @@ juce::uint32 HanamiAudioProcessor::nowMs() const noexcept
     return testClock != nullptr ? testClock() : juce::Time::getMillisecondCounter();
 }
 
-void HanamiAudioProcessor::markUndoStep()
+// The settings as they are now, before the control param is moved (-1 = before an A / B switch).
+void HanamiAudioProcessor::markUndoStep (int param)
 {
-    const auto cur = captureSettings();
+    auto cur = captureSettings();
+    cur.param = param;
     const juce::ScopedLock sl (compareLock);
-    if (undoStack.empty() || ! undoStack.back().sameAs (cur))
+    if (! undoStack.empty() && undoStack.back().sameAs (cur))
+        undoStack.back().param = param;   // the step before led back to where it began: this one takes its place
+    else
         undoStack.push_back (cur);
     if ((int) undoStack.size() > kMaxUndoSteps)
         undoStack.erase (undoStack.begin());
@@ -480,7 +550,7 @@ void HanamiAudioProcessor::clearHistory()
     const juce::ScopedLock sl (compareLock);
     undoStack.clear();
     redoStack.clear();
-    lastApplied = {};
+    lastGestureParam = -1;
 }
 
 bool HanamiAudioProcessor::canUndo() const
@@ -488,61 +558,62 @@ bool HanamiAudioProcessor::canUndo() const
     const auto cur = captureSettings();
     const juce::ScopedLock sl (compareLock);
     for (const auto& s : undoStack)
-        if (! s.sameAs (cur))
+        if (! s.nothingToDo (cur))
             return true;
     return false;
 }
 
 bool HanamiAudioProcessor::canRedo() const
 {
-    const auto cur = captureSettings();
     const juce::ScopedLock sl (compareLock);
-    return ! redoStack.empty() && cur.sameAs (lastApplied);
+    return ! redoStack.empty();
 }
 
 void HanamiAudioProcessor::undo()
 {
-    const auto cur = captureSettings();
+    auto cur = captureSettings();
     Settings target;
     {
         const juce::ScopedLock sl (compareLock);
-        while (! undoStack.empty() && undoStack.back().sameAs (cur))
+        while (! undoStack.empty() && undoStack.back().nothingToDo (cur))
             undoStack.pop_back();
         if (undoStack.empty())
             return;
         target = undoStack.back();
-        if (! redoStack.empty() && ! cur.sameAs (lastApplied))
-            redoStack.clear();   // something was changed since the last Undo: the old Redo steps no longer follow
+        undoStack.pop_back();
+        cur.param = target.param;
         redoStack.push_back (cur);
+        lastGestureParam = -1;   // the next move of the same control is a step of its own, however soon it comes
     }
     applySettings (target);
-    const auto now = captureSettings();
-    const juce::ScopedLock sl (compareLock);
-    lastApplied = now;
+    if (target.slot != cur.slot)
+        slotStateChanged();
 }
 
 void HanamiAudioProcessor::redo()
 {
-    const auto cur = captureSettings();
+    int slotBefore = 0;
     Settings target;
     {
         const juce::ScopedLock sl (compareLock);
         if (redoStack.empty())
             return;
-        if (! cur.sameAs (lastApplied))
-        {
-            redoStack.clear();
-            return;
-        }
         target = redoStack.back();
         redoStack.pop_back();
-        if (undoStack.empty() || ! undoStack.back().sameAs (cur))
-            undoStack.push_back (cur);
+        slotBefore = activeSlot;
+        lastGestureParam = -1;
     }
+    markUndoStep (target.param);
     applySettings (target);
-    const auto now = captureSettings();
-    const juce::ScopedLock sl (compareLock);
-    lastApplied = now;
+    if (target.slot != slotBefore)
+        slotStateChanged();
+}
+
+// The slots are saved with the project but are no parameters: the host learns of a change to them only from here,
+// and may otherwise close the project without offering to save it. Not called with compareLock held.
+void HanamiAudioProcessor::slotStateChanged()
+{
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
 int HanamiAudioProcessor::getActiveSlot() const
@@ -562,11 +633,13 @@ void HanamiAudioProcessor::setActiveSlot (int slot)
     slot = juce::jlimit (0, 1, slot);
     if (slot == getActiveSlot())
         return;
-    markUndoStep();
+    markUndoStep (-1);
     const auto cur = captureSettings();
     Settings target;
     {
         const juce::ScopedLock sl (compareLock);
+        redoStack.clear();
+        lastGestureParam = -1;
         slotValues[activeSlot] = cur.values;
         if (slotValues[slot].empty())
             slotValues[slot] = cur.values;
@@ -575,14 +648,18 @@ void HanamiAudioProcessor::setActiveSlot (int slot)
         activeSlot = slot;
     }
     applySettings (target);
+    slotStateChanged();
 }
 
 void HanamiAudioProcessor::copyActiveSlotToOther()
 {
     const auto cur = captureSettings();
-    const juce::ScopedLock sl (compareLock);
-    slotValues[activeSlot] = cur.values;
-    slotValues[1 - activeSlot] = cur.values;
+    {
+        const juce::ScopedLock sl (compareLock);
+        slotValues[activeSlot] = cur.values;
+        slotValues[1 - activeSlot] = cur.values;
+    }
+    slotStateChanged();
 }
 
 //==============================================================================
@@ -633,13 +710,21 @@ void HanamiAudioProcessor::setStateInformation (const void* data, int sizeInByte
             listen.setProperty ("value", 0.0f, nullptr);   // always opens with Listen Off
         for (auto* p : getParameters())
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-                if (! tree.getChildWithProperty ("id", rp->paramID).isValid())
+            {
+                auto saved = tree.getChildWithProperty ("id", rp->paramID);
+                if (! saved.isValid())
                 {
                     juce::ValueTree v ("PARAM");
                     v.setProperty ("id", rp->paramID, nullptr);
                     v.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
                     tree.appendChild (v, nullptr);
                 }
+                else if (! isFiniteSample ((float) saved.getProperty ("value")))
+                {
+                    // "nan" in a damaged state would become the parameter's value as it is, and be saved again
+                    saved.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
+                }
+            }
         apvts.replaceState (tree);
     }
 
@@ -659,10 +744,13 @@ void HanamiAudioProcessor::setStateInformation (const void* data, int sizeInByte
                     continue;
                 auto& v = slotValues[k];
                 v.clear();
-                for (auto* rp : compareParams)   // a slot saved before a parameter existed gets its default
-                    v.push_back (slot->hasAttribute (rp->paramID)
-                                     ? rp->convertTo0to1 ((float) slot->getDoubleAttribute (rp->paramID))
+                for (auto* rp : compareParams)   // a slot saved before a parameter existed gets its default,
+                {                                // and so does a value that is not a number
+                    const float value = (float) slot->getDoubleAttribute (rp->paramID);
+                    v.push_back (slot->hasAttribute (rp->paramID) && isFiniteSample (value)
+                                     ? rp->convertTo0to1 (value)
                                      : rp->getDefaultValue());
+                }
             }
         }
     }

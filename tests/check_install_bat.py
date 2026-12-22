@@ -68,12 +68,52 @@ def run(path, arg):
     return r.stdout + r.stderr
 
 
+def bundle(folder, content, version):
+    for rel, data in ((dll, content), (info, version)):
+        os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+        open(os.path.join(folder, rel), "wb").write(data)
+
+
 def payload(work, content):
-    d = os.path.join(work, "Hanami.vst3", "Contents", "x86_64-win")
-    os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, "Hanami.vst3"), "wb").write(content)
-    os.makedirs(os.path.join(work, "Hanami.vst3", "Contents", "Resources"), exist_ok=True)
-    open(os.path.join(work, "Hanami.vst3", "Contents", "Resources", "moduleinfo.json"), "w").write("{}")
+    bundle(os.path.join(work, "Hanami.vst3"), content, b"new version")
+
+
+def installed(dst, layout, content=None):
+    """What is there before the script runs: "folder" (the bundle, an older version), "file" (one file of that
+    name, from another way of installing) or "empty" (a folder with nothing in it). Returns the plug-in file."""
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    elif os.path.exists(dst):
+        os.remove(dst)
+    if layout == "empty":
+        os.makedirs(dst)
+        return None
+    if layout == "folder":
+        bundle(dst, content or OLD, b"old version")
+        return os.path.join(dst, dll)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    open(dst, "wb").write(content or OLD)
+    return dst
+
+
+def state(dst):
+    """Everything at the destination: None, the bytes of one file, or {path in the folder: bytes}."""
+    if os.path.isfile(dst):
+        return open(dst, "rb").read()
+    if not os.path.exists(dst):
+        return None
+    return {os.path.relpath(os.path.join(d, n), dst): open(os.path.join(d, n), "rb").read() for d, _, names in os.walk(dst) for n in names}
+
+
+class Loaded:
+    """The file loaded as a module by a second process: exactly the hold a host has on a plug-in."""
+    def __init__(self, path):
+        code = "import ctypes, sys; h = ctypes.WinDLL(sys.argv[1]); print('loaded', flush=True); sys.stdin.readline()"
+        self.p = subprocess.Popen([sys.executable, "-c", code, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert self.p.stdout.readline().strip() == "loaded", path
+
+    def release(self):
+        self.p.communicate("\n", timeout=60)
 
 
 def lock(path):
@@ -91,6 +131,7 @@ def unlock(h):
 
 NEW, OLD = b"new plug-in " * 1000, b"old plug-in " * 700
 dll = os.path.join("Contents", "x86_64-win", "Hanami.vst3")
+info = os.path.join("Contents", "Resources", "moduleinfo.json")
 admin = None if IS_ADMIN else True
 print("running as administrator: " + ("yes (the real administrator test is used)" if IS_ADMIN else "no (the test is answered 'yes')"))
 
@@ -148,6 +189,64 @@ with tempfile.TemporaryDirectory(prefix="hanami_bat_") as work:
     check("uninstall while the plug-in is in use: reported as not removed", "[FAIL]" in out and "[OK]" not in out, out.strip().splitlines()[0] if out.strip() else "")
     out = run(ubat, "/nopause")
     check("uninstall: [OK] and the folder is gone", "[OK] Removed" in out and not os.path.exists(dst))
+
+# The plug-in in use, and the two layouts an earlier install can have left. Nothing may be touched while a program
+# has the plug-in loaded: the rest of the folder (moduleinfo.json) used to be replaced around the old plug-in file.
+def last(text):
+    return " / ".join(l.strip() for l in text.strip().splitlines()[-2:])
+
+
+with tempfile.TemporaryDirectory(prefix="hanami_bat_") as work:
+    system = os.path.join(os.environ["SystemRoot"], "System32")
+    real_old = open(os.path.join(system, "version.dll"), "rb").read()   # a real DLL, so that a process can load it
+    payload(work, NEW)
+    new_state = {dll: NEW, info: b"new version"}
+    holds = (("open in another program", None, lambda f: (lambda h: lambda: unlock(h))(lock(f))),
+             ("loaded as a module", real_old, lambda f: Loaded(f).release))
+    for layout, name in (("folder", "the bundle folder"), ("file", "one file")):
+        for how, content, hold in holds:
+            for kind, what in ((0, "installer"), (1, "uninstaller")):
+                bat, dst, marker = make(work, script(kind), admin)
+                f = installed(dst, layout, content)
+                before = state(dst)
+                release = hold(f)
+                try:
+                    out = run(bat, "/nopause")
+                    kept = state(dst) == before
+                    quiet = run(bat, "/elevated")
+                    kept_too = state(dst) == before
+                finally:
+                    release()
+                reason = "in use" if kind == 0 else "Could not remove"
+                check(f"{what}, {name} {how}: [FAIL], \"{reason}\"", "[FAIL]" in out and "[OK]" not in out and reason in out, last(out))
+                check("  ... and nothing at the destination was touched", kept)
+                check("  ... nor by the copy with administrator rights, which prints nothing and asks for nothing",
+                      kept_too and quiet == "" and not os.path.exists(marker), quiet.strip())
+                out = run(bat, "/nopause")
+                check("  ... released, the same script does its work",
+                      ("[OK] Installed" in out and state(dst) == new_state) if kind == 0 else ("[OK] Removed" in out and state(dst) is None), last(out))
+    for layout, name in (("file", "one file"), ("empty", "an empty folder")):
+        bat, dst, marker = make(work, script(0), admin)
+        installed(dst, layout)
+        out = run(bat, "/nopause")
+        check(f"installer over {name}: [OK], the bundle folder with the new files", "[OK] Installed" in out and state(dst) == new_state, last(out))
+        bat, dst, marker = make(work, script(1), admin)
+        installed(dst, layout)
+        out = run(bat, "/nopause")
+        check(f"uninstaller on {name}: [OK] Removed, nothing left", "[OK] Removed" in out and state(dst) is None, last(out))
+
+# Guards, true of the scripts of 1.2.0 as well: how rights are asked for cannot be tested here (it takes a real
+# Windows prompt), so these lines may only change together with a test by hand.
+RELAUNCH = ("powershell -NoProfile -Command \"try { Start-Process -FilePath '%~f0' -ArgumentList '/elevated' -Verb RunAs -Wait"
+            " -ErrorAction Stop } catch { Write-Host ('  reason: ' + $_.Exception.Message); exit 1 }\"")
+for name in sorted(os.listdir(SRC)):
+    if name.lower().endswith(".bat"):
+        raw = open(os.path.join(SRC, name), "rb").read()
+        lines = raw.decode("ascii", "replace").splitlines()
+        what = "installer" if b"xcopy" in raw else "uninstaller"
+        check(f"{what}: plain ASCII, every line ends in CR LF", max(raw) < 128 and raw.count(b"\n") == raw.count(b"\r\n") == raw.count(b"\r"))
+        check(f"{what}: the lines that test for and ask for administrator rights are the tried ones",
+              lines.count("fltmc >nul 2>&1") == 1 and lines.count(RELAUNCH) == 1)
 
 print("ALL OK" if fails == 0 else f"{fails} FAILED")
 sys.exit(1 if fails else 0)

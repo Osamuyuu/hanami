@@ -7,6 +7,7 @@ compared with it sample by sample, and states are exchanged between the two vers
 """
 import math
 import os
+import shutil
 import subprocess
 import sys
 
@@ -79,17 +80,17 @@ def norm(name, value):
     raise ValueError(name)
 
 
-def run(name, x, fs, params, extra=(), plugin=None):
+def run(name, x, fs, params, extra=(), plugin=None, block=512, folder=None):
     with np.errstate(over="ignore"):
         x = np.asarray(x, dtype=np.float64)
         if x.ndim == 1:
             x = x[:, None]
         x32 = x.astype(np.float32)
-    inp = os.path.join(WORK, name + "_in.wav")
-    out = os.path.join(WORK, name + "_out.wav")
+    inp = os.path.join(folder or WORK, name + "_in.wav")
+    out = os.path.join(folder or WORK, name + "_out.wav")
     sf.write(inp, x32, fs, subtype="FLOAT")
-    args = [HOST, plugin or PLUGIN, inp, out, "--block", "512"] + list(extra) + [f"{k}={norm(k, v)}" for k, v in params.items()]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=600)
+    args = [HOST, plugin or PLUGIN, inp, out, "--block", str(block)] + list(extra) + [f"{k}={norm(k, v)}" for k, v in params.items()]
+    r = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"{name}: host exit {r.returncode}\n{r.stdout}\n{r.stderr}")
     y, _ = sf.read(out, dtype="float64", always_2d=True)
@@ -201,7 +202,16 @@ aliases = {f: db(bin_amp(seg, fs, f) / a1) for f in (17100, 8100, 900)}   # 3rd,
 h2 = db(bin_amp(seg, fs, 18000) / a1)
 print("   folded 3rd/4th/5th at 17.1 / 8.1 / 0.9 kHz: " + ", ".join(f"{v:.1f} dB" for v in aliases.values())
       + f";  2nd at 18 kHz (in band): {h2:.1f} dB")
-check("no folded harmonics above -70 dB", max(aliases.values()) < -70.0)
+check("folded 3rd / 4th / 5th of 9 kHz below -70 dB", max(aliases.values()) < -70.0)
+# 9 kHz is a favourable case. What the oversampling filters let through: a harmonic between 0.5 and 0.56 x the sample
+# rate folds to just under half of it, and the shaper's peak follower, which reads sample values, ripples with a high
+# steady tone and adds components that are no harmonics.
+for f_in, f_out, limit, what in ((11200, 21700, -28.0, "its 2nd harmonic folded, in the filters' transition band"),
+                                 (8000, 400, -55.0, "from the ripple of the peak follower")):
+    x, y, lat, _ = run(f"alias_{f_in}", sine(fs, f_in, 2.0, 10 ** (L / 20)), fs, dict(COMMON, Threshold=f"{T}", Ratio="8:1"))
+    seg = y[-fs:, 0]
+    got = db(bin_amp(seg, fs, f_out) / bin_amp(seg, fs, f_in))
+    check(f"{f_in} Hz: the component at {f_out} Hz ({what}) below {limit:.0f} dB", got < limit, f"{got:.1f} dB")
 
 # ---------------------------------------------------------------- 5) attack / release
 print("5) attack / release, step -40 -> -10 -> -40 dBFS, threshold -30, 8:1 (48 kHz)")
@@ -295,6 +305,36 @@ for on, mix in ((0, 100), (1, 100), (1, 50)):
     else:
         check("the setting compresses (output quieter without Auto Gain)", lout - lin < -3.0)
 
+# How the amount moves (what the manual says): it is the ratio of two 2 s power averages, so the loudest recent audio
+# decides it. Up soon after a loud entrance, then held through the quiet that follows for many seconds.
+rng = np.random.default_rng(7)
+
+
+def speechy(sec, rms_db):
+    """Noise shaped like speech: more bass than treble, a 4 Hz syllable envelope."""
+    w = lfilter([1, -1], [1, -0.995], lfilter([1], [1, -0.97], rng.standard_normal(int(sec * fs))))
+    w *= 0.55 + 0.45 * np.sin(2 * np.pi * 4 * np.arange(len(w)) / fs)
+    return w / np.sqrt(np.mean(w ** 2)) * 10 ** (rms_db / 20)
+
+
+sig = np.concatenate([speechy(8, -48), speechy(8, -14), speechy(26, -48)])
+power = {}
+for on in (0, 1):
+    _, y, lat, _ = run(f"ag_follow_{on}", sig, fs, dict(COMMON, Threshold="-30", Ratio="4:1", Release="100", **{"Auto Gain": f"@{on}"}))
+    c = np.cumsum(np.concatenate([[0.0], y[:, 0] ** 2]))
+    win = int(0.05 * fs)
+    power[on] = (c[win:] - c[:-win]) / win
+amount = 10 * np.log10(np.maximum(power[1], 1e-30) / np.maximum(power[0], 1e-30))   # dB over 50 ms, from sample i on
+full = float(amount[int(15.5 * fs)])
+rise = np.argmax(amount[8 * fs + lat:] >= 0.9 * full) / fs
+after4, after25 = float(amount[20 * fs + lat]), float(amount[41 * fs + lat])
+print(f"   quiet 8 s / loud 8 s / quiet: intro {float(amount[7 * fs]):+.2f} dB, 90 % of {full:+.2f} dB after {rise * 1000:.0f} ms,"
+      f" 4 s after the loud part {after4:+.2f} dB, 25 s after it {after25:+.2f} dB")
+check("Auto Gain, quiet intro under the threshold: no correction", abs(float(amount[7 * fs])) < 0.5)
+check("Auto Gain reaches 90 % of its amount within 1 s of a loud entrance", full > 6.0 and rise < 1.0, f"{rise * 1000:.0f} ms")
+check("  ... holds at least 80 % of it 4 s into the quiet that follows", after4 > 0.8 * full, f"{100 * after4 / full:.0f} %")
+check("  ... and has let go (25 % or less) after 25 s", after25 < 0.25 * full, f"{100 * after25 / full:.0f} %")
+
 # ---------------------------------------------------------------- 8) stereo link, robustness, blocks, rates, state
 print("8) stereo link / robustness / block sizes / sample rates / state")
 st = np.stack([sine(fs, 1000, 2.0, 10 ** (-6 / 20)), sine(fs, 1000, 2.0, 10 ** (-40 / 20))], 1)
@@ -314,6 +354,33 @@ args = dict(COMMON, Threshold="-30", Ratio="4:1", Attack="2", Release="60", **{"
 x, ya, lat, _ = run("blocks_fixed", voice[:fs * 6], fs, args)
 x, yb, lat, _ = run("blocks_random", voice[:fs * 6], fs, args, extra=["--random"])
 check("random host block sizes give the same output", float(np.max(np.abs(ya - yb))) < 1e-5, f"max diff {float(np.max(np.abs(ya - yb))):.1e}")
+
+for blk in (64, 100):
+    x, yb, lat, _ = run(f"blocks_fixed_{blk}", voice[:fs * 6], fs, args, block=blk)
+    check(f"block size {blk}: sample for sample the output of block size 512", bool(np.array_equal(ya, yb)), f"max diff {float(np.max(np.abs(ya - yb))):.1e}")
+
+# paths that are not in the system code page (the folder the plug-in is handed out in has a Hangul name)
+hangul = os.path.join(WORK, "한글 폴더")
+os.makedirs(hangul, exist_ok=True)
+x, yh, lat, _ = run("한글_입력", voice[:fs * 6], fs, args, folder=hangul)
+check("input and output in a folder with a Hangul name: written, the same samples", bool(np.array_equal(ya, yh)))
+if PLUGIN.endswith(".vst3"):
+    copy = os.path.join(hangul, "Hanami.vst3")
+    if not os.path.exists(copy):
+        (shutil.copytree if os.path.isdir(PLUGIN) else shutil.copyfile)(PLUGIN, copy)
+    x, yh, lat, _ = run("한글_플러그인", voice[:fs * 6], fs, args, folder=hangul, plugin=copy)
+    check("the plug-in itself in that folder: loads, the same samples", bool(np.array_equal(ya, yh)))
+r = subprocess.run([HOST, PLUGIN, os.path.join(WORK, "blocks_fixed_in.wav"), os.path.join(WORK, "no such folder", "out.wav")],
+                   capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+check("a file that cannot be written is an error (exit 6)", r.returncode == 6 and "cannot write" in r.stdout, f"exit {r.returncode}")
+
+# text typed into a host's own field for a parameter (HanamiHost's Name=text goes through the format's conversion)
+_, _, _, out = run("host_text", voice[:fs], fs, {}, extra=["Ratio=8", "Mix=", "Threshold=abc", "Gain=-3,5"])
+said = dict(l.strip()[4:].split(" -> ", 1) for l in out.splitlines() if l.startswith("  set "))
+check('host text: Ratio "8" is 8:1; Mix emptied and Threshold "abc" stay where they are; Gain "-3,5" is -3.5 dB',
+      said == {"Ratio": "8:1", "Mix": "100 %", "Threshold": "-18.0 dB", "Gain": "-3.5 dB"}, str(said))
+line = next((l for l in out.splitlines() if l.startswith("units reported twice")), "not reported")
+check("no parameter hands the host its unit twice (value text and unit field)", line == "units reported twice: 0", line)
 
 for rate in (48000, 96000):
     x, y, lat, out = run(f"rate_{rate}", sine(rate, 1000, 2.0, 10 ** (-10 / 20)), rate,
@@ -454,7 +521,7 @@ a1 = bin_amp(seg, fs, 9000)
 aliases = {f: db(bin_amp(seg, fs, f) / a1) for f in (17100, 8100, 900)}
 print("   200 %, 9 kHz, 20 dB: folded 3rd/4th/5th: " + ", ".join(f"{v:.1f} dB" for v in aliases.values())
       + f"; output peak {db(float(np.max(np.abs(seg)))):.2f} dBFS")
-check("Harmonics 200 %: no folded harmonics above -70 dB", max(aliases.values()) < -70.0)
+check("Harmonics 200 %: folded 3rd / 4th / 5th of 9 kHz below -70 dB", max(aliases.values()) < -70.0)
 
 
 def click(y, switches, lat_, fs_, span=0.05):

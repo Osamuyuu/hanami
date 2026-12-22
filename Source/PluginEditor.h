@@ -7,6 +7,31 @@
 #include "HanamiLookAndFeel.h"
 #include "PluginProcessor.h"
 
+/** A knob that moves a tenth as far while Shift is held (as the threshold line does). */
+class FineSlider : public juce::Slider
+{
+public:
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        lastPos = fedPos = e.position;
+        juce::Slider::mouseDown (e);
+    }
+
+    // juce::Slider works the value out from the distance to where the mouse went down. It is handed a position
+    // that follows the mouse, by a tenth of each movement while Shift is down: pressing Shift or letting it go in
+    // the middle of a drag changes the speed from there on, and the knob never jumps.
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const auto step = e.position - lastPos;
+        lastPos = e.position;
+        fedPos += step * (e.mods.isShiftDown() ? 0.1f : 1.0f);
+        juce::Slider::mouseDrag (e.withNewPosition (fedPos));
+    }
+
+private:
+    juce::Point<float> lastPos, fedPos;
+};
+
 /** Rotary knob with an editable value box above and a name below. */
 class HanamiKnob : public juce::Component
 {
@@ -25,7 +50,7 @@ private:
 
     juce::RangedAudioParameter* param = nullptr;
     bool dragging = false;
-    juce::Slider slider;
+    FineSlider slider;
     juce::Label valueLabel, nameLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
@@ -115,7 +140,9 @@ public:
     // Gear-button menu. Public so the UI test can build and answer it.
     juce::PopupMenu createSettingsMenu();
     void settingsMenuChosen (int result);
-    void showSettingsMenu();
+    // The gear button opens the menu as a window of its own. The UI test gives a parent component that is on no
+    // screen: the menu is then that component's child, and nothing is shown on the desktop.
+    void showSettingsMenu (juce::Component* parentForTesting = nullptr);
 
     static constexpr int kMinWidth = 820, kMinHeight = 556, kMaxWidth = 1600, kMaxHeight = 1036;
 

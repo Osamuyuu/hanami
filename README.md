@@ -39,20 +39,20 @@ and the installer says so.
 
 | | |
 |---|---|
-| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (Shift = fine, double click = default) |
+| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (Shift = fine, double click = default). Shift + drag is a tenth as far on the knobs too |
 | Knee | 0–24 dB (0 = hard knee), default 6 dB |
 | Ratio | 1.5:1, 2:1, 4:1, 8:1 |
 | Attack / Release | 0.1–100 ms / 1–500 ms |
 | Mix | dry / wet 0–100 % (parallel compression); the dry signal is delayed by the plug-in latency, so the two add up in phase |
 | Gain | −12 … +12 dB, applied after the mix |
-| Auto Gain | slowly (about 2 s) matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level |
+| Auto Gain | matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level. The amount follows the loudest recent audio: up within about 0.3 s of a loud entrance, down over 10 to 25 s of the quiet that follows (see *How it works*) |
 | Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out. The Harmonics knob scales them, 0–200 % (100 % = these amounts, 0 % = a plain compressor) |
 | A / B | two sets of settings to switch between, *Copy to B / A*; both are saved with the project. Bypass and Listen are not part of a slot |
-| Undo / Redo | one step (up to 100) for each knob move, Ratio or Auto Gain click, typed value, threshold drag and A / B switch. Moves of the same control less than 0.4 s apart count as one step (a run of mouse-wheel notches, two Ratio buttons one straight after the other). Bypass, Listen and automation played by the host are not recorded |
+| Undo / Redo | one step (up to 100) for each knob move, Ratio or Auto Gain click, typed value, threshold drag and A / B switch. Moves of the same control less than 0.4 s apart count as one step (a run of mouse-wheel notches, two Ratio buttons one straight after the other). A step sets back the control it was about and nothing else, whatever the host has moved meanwhile; an A / B step sets them all. Bypass, Listen and automation played by the host are not recorded |
 | Listen | Off / Delta (output minus input: what the plug-in changes) / Harmonics (only the generated harmonics). For checking by ear: never saved, a project always opens with it Off |
 | Bypass | button in the editor for the plug-in's bypass parameter (latency-compensated); while it is on, the gain reduction is drawn faintly |
 | Display | history of input level, output level and gain reduction (sky blue); IN · GR · OUT meters |
-| Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button; remembered per computer |
+| Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button; remembered per computer. The last line of that menu is the version that is running |
 
 ## How it works
 
@@ -67,11 +67,19 @@ and the installer says so.
    6th harmonic of 0.44 % appears as well.
    For the same reason a little of the generated part still comes out after the input stops (measured at two settings:
    25 dB or more below the compressed signal, under −100 dBFS within 0.5 s); the plug-in reports a tail of 1 s.
-3. All of it runs at 4x the sample rate (JUCE half-band FIR filters), so harmonics up to the 5th do not
-   fold back. The filters' latency is a multiple of 1/4 sample; it is topped up to a whole sample with a
+3. All of it runs at 4x the sample rate (JUCE half-band FIR filters). What still folds back, measured at 8:1 with
+   20 dB of gain reduction and Harmonics at 100 %: a harmonic that lands between 0.5 and 0.56 x the sample rate, in the
+   first filter's transition band, comes back between 0.44 and 0.5 x, 30 dB or more below the fundamental (11.2 kHz at
+   44.1 kHz: 21.7 kHz at −31 dB). A high steady tone also makes the peak envelope, which reads sample values, ripple:
+   that adds components that are no harmonics, at most −56 dB in a sweep from 1 to 16 kHz (8 kHz at 44.1 kHz: 400 Hz at
+   −59 dB, −53 dB with Harmonics at 200 %). The filters' latency is a multiple of 1/4 sample; it is topped up to a whole sample with a
    plain delay at the oversampled rate (no allpass), so the output lines up with the input exactly.
-4. Auto Gain: K-weighted loudness of the compressed signal and of the (latency-aligned) input, 2 s averaging,
-   gated below −60 LUFS.
+4. Auto Gain: the ratio of the K-weighted power of the (latency-aligned) input to that of the compressed signal, each
+   averaged over 2 s, 0 to +24 dB. A ratio of two averages is decided by the loudest audio in them: in a test with
+   speech-like noise (8 s at −48, 8 s at −14, then −48 dBFS; Threshold −30 dB, 4:1) it reaches 90 % of its +13.6 dB
+   324 ms after the loud entrance and still holds 98 % of it 4 s, 47 % 15 s and 2 % 25 s after the loud part. Below
+   −60 LUFS nothing is measured and the amount stays. It is not saved and starts at 0 dB after the host prepares or
+   resets the plug-in. For a fixed amount, set Gain to the figure shown and switch Auto Gain off.
 5. Mix cross-fades the latency-aligned input and the (auto-gained) compressed signal; Gain comes last.
 6. Listen Delta subtracts the latency-aligned input (times Gain) from that output. Listen Harmonics leaves the
    compressed signal out inside the compressor, so only the generated part goes through the same Mix / Gain
@@ -81,8 +89,9 @@ and the installer says so.
 
 `tests/check_hanami.py` measures the built plug-in in a host (`HanamiHost`): static curve, knee widths 0 / 12 / 24 dB,
 ratios, harmonic amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing,
-attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %),
-stereo link, silence and extreme settings, host block sizes, sample rates, the plug-in state, the latency figure,
+attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %, and how its amount
+rises and falls), stereo link, silence and extreme settings, host block sizes (64, 100 and random against 512), folders
+with a Hangul name, text typed into a host's own field, units, sample rates, the plug-in state, the latency figure,
 Inf / NaN / oversized input samples, a host reset between two renders (VST3: JUCE's VST3 hosting, which `HanamiHost`
 uses, calls the plug-in's `reset()` and then prepares it again, so this does not show what `reset()` does on its
 own; Audio Unit: JUCE's Audio Unit hosting has no reset of its own, so `HanamiHost` calls `AudioUnitReset`, which
@@ -93,13 +102,44 @@ and state exchange in both directions.
 `HanamiUiShot` calls `reset()` directly (between two renders at five settings; right after Bypass is switched on,
 while the audio runs and after it has stopped, on both sides of the half-second limit described under 1.2.0 with
 blocks of 512 and of 32768 samples, and after an earlier reset with no audio since), renders the editor and runs
-the interaction tests on a simulated clock (knobs, buttons, threshold line, Undo / Redo including the 0.4 s limit,
-A / B, Listen, Bypass, value boxes, tooltips, menu, layout at the smallest and largest window, state);
+the interaction tests on a simulated clock (knobs, buttons, threshold line, Undo / Redo including the 0.4 s limit and
+a host that moves parameters meanwhile, A / B and telling the host about it, Listen, Bypass, value boxes ended with
+Enter, Esc and a click elsewhere, keyboard focus, tooltips, menu, displays when the window opens, layout at the smallest
+and largest window, state, parameter values that are not numbers) without putting a window on the desktop;
 `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a temp folder. CI runs
 the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI test on both and the
-installer test on Windows; a failure in any of them stops the release. The VST3 measurements on both platforms
+installer test on Windows; a failure in any of them stops the release. The macOS build is checked for both
+architectures, but the runner is an Intel Mac: the tests run its x86_64 half only. The VST3 measurements on both platforms
 download the published 1.1.1 build and pass it as the fourth argument. For the Audio Unit, `HanamiHost` resets the
 plug-in with `AudioUnitReset`, because JUCE's Audio Unit hosting does not pass `reset()` on to the plug-in.
+
+## Changes in 1.2.1
+
+Fixed (each reproduced on 1.2.0 or shown by a test that fails there, except where noted):
+
+- A value typed into a box was thrown away (new in 1.2.0: the box refreshed itself before the label had reported the
+  text); where the box shows fewer digits than the parameter holds, the shown text became the value (Gain 3.14 dB,
+  7 typed: 3.1 dB). The UI test ended typing in a way no keyboard does and did not notice; it now sends Enter, Esc and
+  a lost focus.
+- Enter clicked the last-clicked button again. Buttons no longer take the keyboard focus.
+- Undo and Redo set every parameter back to the step's snapshot, also those the host had moved since, reported them to
+  the host as edits, stalled while automation kept running, and lost Redo. A step now belongs to the control that was
+  moved. A move that ends where it began is no step any more.
+- A window opened after loud audio showed the peaks gathered since the last one was closed.
+- The graph's input level could drop to the floor for a moment when the host hands over blocks in bursts (found by
+  reading and in a model, not seen in a host): the three peaks are now published together at the end of the block.
+- Copy, an A / B switch and its Undo / Redo did not tell the host that the saved state had changed.
+- Parameters handed VST3 hosts their unit twice, in the value text and in the units field. In a host's own text field
+  Ratio took only the exact names (`8` became 1.5:1), and text without a number became 0. Gain read `-0.0 dB`.
+- A parameter value that is not a number (a damaged state) made the whole output NaN and was saved again; it is now
+  read as the default.
+- `설치.bat` / `제거.bat` replaced or removed the rest of the bundle around a plug-in file that was in use; they now find
+  that out first and touch nothing. A single file named `Hanami.vst3` in place of the bundle folder is handled.
+
+New: Shift-drag on the knobs moves them a tenth as far; the gear menu shows the version. The README and the manuals now
+describe what Auto Gain and the oversampling really do (neither has changed).
+
+The output is that of 1.2.0 and 1.1.1 bit for bit (126 renders of the measurement suite compared with 1.2.0 on Windows).
 
 ## Changes in 1.2.0
 

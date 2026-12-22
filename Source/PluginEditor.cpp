@@ -74,7 +74,18 @@ HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::S
     valueLabel.setMinimumHorizontalScale (1.0f);   // never squeezed sideways
     valueLabel.setEditable (false, true, false);
     valueLabel.onTextChange = [this] { valueTyped(); };
-    valueLabel.onEditorHide = [this] { refreshValue(); };   // the value may have moved while the box was open
+    // The value may have moved while the box was open: show it, but only once the label has finished. On Enter and
+    // when the focus is lost juce::Label closes the box first and reports the typed text (onTextChange) after
+    // that: a refresh in between would put the old value back, and valueTyped() would read that.
+    valueLabel.onEditorHide = [this]
+    {
+        juce::Component::SafePointer<HanamiKnob> safe (this);
+        juce::MessageManager::callAsync ([safe]
+                                         {
+                                             if (safe != nullptr)
+                                                 safe->refreshValue();
+                                         });
+    };
     addAndMakeVisible (valueLabel);
 
     nameLabel.setText (title, juce::dontSendNotification);
@@ -553,7 +564,7 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     addAndMakeVisible (ratioLabel);
 
     autoGainButton.setClickingTogglesState (true);
-    autoGainButton.setTooltip ("Slowly matches the output loudness (K-weighted) to the input");
+    autoGainButton.setTooltip ("Matches the output loudness (K-weighted) to the input");
     autoGainAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::autogain, autoGainButton);
     addAndMakeVisible (autoGainButton);
     autoGainValue.setJustificationType (juce::Justification::centred);
@@ -573,6 +584,20 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     setResizable (true, true);
     setResizeLimits (kMinWidth, kMinHeight, kMaxWidth, kMaxHeight);
     setSize (juce::jlimit (kMinWidth, kMaxWidth, savedW), juce::jlimit (kMinHeight, kMaxHeight, savedH));
+
+    // A clicked button must not keep the keyboard: juce::Button answers Enter with another click (Bypass would
+    // flip back, Undo take one more step), and the DAW may have a use of its own for the key.
+    for (auto* c : getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (c))
+            b->setWantsKeyboardFocus (false);
+
+    // peaks gathered while no window was open are not "the last 1.5 s": the displays start from now
+    for (int c = 0; c < 2; ++c)
+    {
+        proc.inPeak[c].store (0.0f);
+        proc.outPeak[c].store (0.0f);
+    }
+    proc.grPeak.store (0.0f);
 
     syncButtons();
     startTimerHz (60);
@@ -670,6 +695,8 @@ juce::PopupMenu HanamiAudioProcessorEditor::createSettingsMenu()
     m.addSectionHeader ("Theme");
     m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
     m.addItem (2, "Dark", true, cur == ThemeId::Dark);
+    m.addSeparator();
+    m.addItem (99, juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, false, false);   // to read, not to choose
     return m;
 }
 
@@ -681,10 +708,13 @@ void HanamiAudioProcessorEditor::settingsMenuChosen (int result)
         theme->setTheme (ThemeId::Dark);
 }
 
-void HanamiAudioProcessorEditor::showSettingsMenu()
+void HanamiAudioProcessorEditor::showSettingsMenu (juce::Component* parentForTesting)
 {
     juce::Component::SafePointer<HanamiAudioProcessorEditor> safe (this);
-    createSettingsMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton),
+    auto options = juce::PopupMenu::Options().withTargetComponent (&gearButton);
+    if (parentForTesting != nullptr)
+        options = options.withParentComponent (parentForTesting);
+    createSettingsMenu().showMenuAsync (options,
                                         [safe] (int r)
                                         {
                                             if (safe != nullptr)

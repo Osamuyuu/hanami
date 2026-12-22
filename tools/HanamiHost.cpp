@@ -10,12 +10,15 @@
 //               parameters given on the command line are set, and lists every parameter value
 // --sc feeds sidechain.wav (mono or stereo, zero-padded / cut to the input length) to the plug-in's sidechain bus;
 // without it the sidechain bus (if the plug-in has one) is left switched off.
+// Paths may hold any characters. Exit code 0 = the output file has been written.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <string>
+#include <vector>
 
 #if JUCE_MAC
 int hanamiHostResetAudioUnit (void* audioUnit);   // tools/HanamiHostAU.cpp: AudioUnitReset, returns its OSStatus
@@ -27,9 +30,28 @@ using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
-int main (int argc, char* argv[])
+#if JUCE_WINDOWS
+std::vector<std::string> hanamiToolArguments();   // tools/HanamiHostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
+static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
+{
+    StringArray a;
+   #if JUCE_WINDOWS
+    for (const auto& s : hanamiToolArguments())
+        a.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        a.add (String::fromUTF8 (argv[i]));
+   #endif
+    return a;
+}
+
+int main (int mainArgc, char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
+    const auto argv = commandLine (mainArgc, mainArgv);
+    const int argc = argv.size();
     if (argc < 4)
     {
         say ("usage: HanamiHost plugin.vst3 in.wav out.wav [Name=Value ...] [--block N] [--random] [--state] [--sc sc.wav]");
@@ -166,16 +188,35 @@ int main (int argc, char* argv[])
             say ("  set " + name + " -> " + p->getCurrentValueAsText());
         }
     }
+    {
+        // a value text that ends in the unit, and the unit once more as the parameter's label (VST3: the units field)
+        int twice = 0;
+        String which;
+        for (auto* p : inst->getParameters())
+        {
+            const auto label = p->getLabel().trim();
+            if (label.isNotEmpty() && p->getCurrentValueAsText().trimEnd().endsWith (label))
+            {
+                ++twice;
+                which << " " << p->getName (100) << " (" << p->getCurrentValueAsText() << " + " << label << ")";
+            }
+        }
+        say ("units reported twice: " + String (twice) + which);
+    }
 
     inst->setNonRealtime (true);
     inst->prepareToPlay (sr, block);
     {
         // VST3 parameter changes reach the processor with the next process call:
         // run one silent block, then prepare again so processing starts from the final settings.
+        // (releaseResources() first: JUCE's VST3 hosting ignores a prepareToPlay() with the same rate and block
+        // size while the plug-in is active, and the render would start after one block of silence, which shifts
+        // the 256-sample steps of Auto Gain by a different amount for every block size.)
         AudioBuffer<float> silent (nBuf, block);
         silent.clear();
         MidiBuffer m;
         inst->processBlock (silent, m);
+        inst->releaseResources();
         inst->prepareToPlay (sr, block);
     }
     say ("tail: " + String (inst->getTailLengthSeconds(), 3) + " s");
@@ -263,15 +304,18 @@ int main (int argc, char* argv[])
 
     File outFile (outPath);
     outFile.deleteFile();
-    std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (outFile);
+    auto fileStream = std::make_unique<FileOutputStream> (outFile);
+    if (! fileStream->openedOk()) { say ("cannot write " + outPath); return 6; }
+    std::unique_ptr<OutputStream> os = std::move (fileStream);
     WavAudioFormat wav;
     auto writer = wav.createWriterFor (os, AudioFormatWriterOptions{}.withSampleRate (sr)
                                                                      .withNumChannels (nCh)
                                                                      .withBitsPerSample (32)
                                                                      .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
     if (writer == nullptr) { say ("cannot write " + outPath); return 6; }
-    writer->writeFromAudioSampleBuffer (out, 0, len);
+    const bool written = writer->writeFromAudioSampleBuffer (out, 0, len);
     writer.reset();
+    if (! written) { say ("cannot write " + outPath); return 6; }
 
     if (args.contains ("--editor"))
     {
@@ -312,7 +356,7 @@ int main (int argc, char* argv[])
     {
         MemoryBlock mb;
         inst->getStateInformation (mb);
-        File (saveStatePath).replaceWithData (mb.getData(), mb.getSize());
+        if (! File (saveStatePath).replaceWithData (mb.getData(), mb.getSize())) { say ("cannot write " + saveStatePath); return 10; }
         say ("state saved: " + String ((int) mb.getSize()) + " bytes");
     }
 

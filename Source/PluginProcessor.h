@@ -46,7 +46,9 @@ public:
     //==============================================================================
     // Undo / Redo and the A / B slots (message thread). Both work on the sound settings only: Bypass and
     // Listen are monitoring switches and are left alone. An undo step is taken whenever a control starts
-    // being moved (parameter gesture), so automation played by the host never adds to the history.
+    // being moved (parameter gesture), so automation played by the host never adds to the history. A step
+    // belongs to the control that was moved: Undo and Redo set that one only and leave alone what the host has
+    // moved meanwhile. An A / B switch is a step of its own that sets every control.
     bool canUndo() const;
     bool canRedo() const;
     void undo();
@@ -70,25 +72,28 @@ private:
     {
         std::vector<float> values;   // normalised, in the order of compareParams
         int slot = 0;
-        bool sameAs (const Settings&) const noexcept;
+        int param = -1;              // as an undo step: the one control it is about (index into compareParams), -1 = all (A / B switch)
+        bool sameAs (const Settings&) const noexcept;       // slot and values
+        bool nothingToDo (const Settings& now) const noexcept;   // applying this step to these settings would change nothing
     };
 
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int parameterIndex, bool gestureIsStarting) override;
     Settings captureSettings() const;
     void applySettings (const Settings&);
-    void markUndoStep();
+    void markUndoStep (int param);
+    void slotStateChanged();
     juce::uint32 nowMs() const noexcept;
     void clearHistory();
 
     std::vector<juce::RangedAudioParameter*> compareParams;   // every parameter except Bypass and Listen
     juce::CriticalSection compareLock;                        // the host may save the state from another thread
-    std::vector<Settings> undoStack, redoStack;
-    Settings lastApplied;                                      // what the last Undo / Redo left: Redo is offered only while it still holds
+    std::vector<Settings> undoStack, redoStack;                // Redo steps last until a control is moved or a slot chosen
     std::vector<float> slotValues[2];                          // empty = never used
     int activeSlot = 0;
     bool applying = false;
-    int lastGestureIndex = -1;
+    int lastGestureParam = -1;                                 // the control moved last (index into compareParams), -1 = the next move is a new step
+    float gestureStartValue = 0.0f;
     juce::uint32 lastGestureEndMs = 0;
     juce::uint32 (*testClock)() = nullptr;
 
@@ -105,7 +110,7 @@ private:
         void reset() noexcept { z1 = z2 = 0.0; }
     };
 
-    void processChunk (juce::AudioBuffer<float>&, int start, int n, int nCh) noexcept;
+    float processChunk (juce::AudioBuffer<float>&, int start, int n, int nCh) noexcept;
     void resetState();
     void resetAutoGain() noexcept;
     void updateAutoGain() noexcept;
@@ -147,6 +152,8 @@ private:
     std::atomic<float>* rawMix = nullptr;
     std::atomic<float>* rawHarm = nullptr;
     std::atomic<float>* rawListen = nullptr;
+    // the seven knobs' defaults: what a value that is not a number is read as (numberOr in the .cpp)
+    float defThresh = 0.0f, defKnee = 0.0f, defAttack = 0.0f, defRelease = 0.0f, defHarm = 0.0f, defMix = 0.0f, defGain = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HanamiAudioProcessor)
 };

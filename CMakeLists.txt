@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Hanami VERSION 1.2.0)
+project(Hanami VERSION 1.2.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -91,14 +91,20 @@ if(HANAMI_BUILD_TOOLS)
         target_sources(HanamiHost PRIVATE tools/HanamiHostAU.cpp)   # AudioUnitReset for "--reset"
         target_link_libraries(HanamiHost PRIVATE "-framework CoreAudioKit")
     endif()
+    if(WIN32)
+        target_sources(HanamiHost PRIVATE tools/HanamiHostArgs.cpp)
+    endif()
     target_compile_options(HanamiHost PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_link_libraries(HanamiHost PRIVATE juce::juce_audio_processors juce::juce_audio_formats
                           PUBLIC juce::juce_recommended_config_flags)
 
     juce_add_console_app(HanamiUiShot PRODUCT_NAME "HanamiUiShot")
     target_sources(HanamiUiShot PRIVATE tools/HanamiUiShot.cpp ${HANAMI_SOURCES})
-    target_compile_definitions(HanamiUiShot PRIVATE "JucePlugin_Name=\"Hanami\"" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-                               JUCE_MODAL_LOOPS_PERMITTED=1)
+    if(WIN32)
+        target_sources(HanamiUiShot PRIVATE tools/HanamiHostArgs.cpp)
+    endif()
+    target_compile_definitions(HanamiUiShot PRIVATE "JucePlugin_Name=\"Hanami\"" "JucePlugin_VersionString=\"${PROJECT_VERSION}\""
+                               JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_compile_options(HanamiUiShot PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_link_libraries(HanamiUiShot PRIVATE juce::juce_audio_utils juce::juce_dsp
                           PUBLIC juce::juce_recommended_config_flags)
