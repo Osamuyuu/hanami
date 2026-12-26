@@ -251,7 +251,12 @@ for gdb in (6.0, -12.0):
     check(f"Gain {gdb:+.0f} dB", abs(got - gdb) < 0.05, f"measured {got:+.3f} dB")
 x, y, lat, _ = run("bypass", noise, fs, dict(COMMON, Threshold="-60", Gain="9", Bypass="@1"))
 err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
-check("Bypass = input delayed by the reported latency", err < 1e-6, f"latency {lat} samples, max error {err:.1e}")
+check("Bypass = input delayed by the reported latency, bit for bit", err == 0.0, f"latency {lat} samples, max error {err:.1e}")
+x, y, lat, _ = run("bypass_switched", noise, fs, dict(COMMON, Threshold="-60", Gain="9", **{"Auto Gain": "@1"}),
+                   extra=at(fs // 2, "Bypass", "@1") + at(3 * fs // 2, "Bypass", "@0"))
+seg = slice(fs // 2 + 2048, 3 * fs // 2)   # from the end of the 20 ms cross-fade to the switch back
+off = float(np.mean(y[seg, 0] != x[seg.start - lat:seg.stop - lat, 0]))
+check("Bypass switched on while playing: bit for bit the input once the fade is over", off == 0.0, f"{100 * off:.1f} % of the samples differ")
 # the oversampling filters keep everything up to 20 kHz and roll off above it, so test the audio band:
 # noise up to 16 kHz must come out as the input delayed by exactly the reported latency (no phase bending)
 from scipy.signal import butter, sosfilt
@@ -613,7 +618,7 @@ check("Threshold raised from -40 to -10 dB under Listen Harmonics, then Off: at 
 for mode in ("Delta", "Harmonics"):
     x, y, lat, _ = run("lis_byp_" + mode, noise, fs, dict(Pl, Listen=mode, **{"Bypass": "@1"}))
     err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
-    check(f"Bypass with Listen {mode} = the input delayed", err < 1e-6, f"max error {err:.1e}")
+    check(f"Bypass with Listen {mode} = the input delayed, bit for bit", err == 0.0, f"max error {err:.1e}")
     x, y, lat, _ = run("lis_sw_" + mode, tone1, fs, Ph, extra=at(fs, "Listen", mode) + at(2 * fs, "Listen", "Off"))
     c, top = click(y, (fs, 2 * fs), lat, fs)
     check(f"switching Listen {mode} on and off does not click", c < 1.05 and db(top) < -70.0,

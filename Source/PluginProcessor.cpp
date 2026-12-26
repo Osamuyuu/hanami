@@ -424,7 +424,8 @@ float HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int 
             float o = (d * dryMix + out[i] * ag * mix) * gain;
             if (delta > 0.0f)
                 o -= delta * d * gain;   // what the plug-in changed: output minus the (level-matched) input
-            o += (d - o) * byp;          // last, so Bypass is the input whatever Listen says
+            // last, so Bypass is the input whatever Listen says; when the fade is over, bit for bit (o + (d - o) is not)
+            o = byp >= 1.0f ? d : o + (d - o) * byp;
             out[i] = o;
         }
     }
