@@ -48,14 +48,15 @@ public:
     // Listen are monitoring switches and are left alone. An undo step is taken whenever a control starts
     // being moved (parameter gesture), so automation played by the host never adds to the history. A step
     // belongs to the control that was moved: Undo and Redo set that one only and leave alone what the host has
-    // moved meanwhile. An A / B switch is a step of its own that sets every control.
+    // moved meanwhile. An A / B switch is a step of its own that sets every control; Copy to B / A is one that
+    // changes what the other slot holds and moves no control.
     bool canUndo() const;
     bool canRedo() const;
     void undo();
     void redo();
     int getActiveSlot() const;
     void setActiveSlot (int slot);      // 0 = A, 1 = B; an empty slot starts as a copy of the current settings
-    void copyActiveSlotToOther();
+    void copyActiveSlotToOther();       // no step if the other slot holds the same already
     int getHistorySizeForTesting() const;
     // Tests only: replaces the millisecond clock that tells one move of a control from the next (Undo) and
     // running audio from stopped audio (reset() during the fade to Bypass). Set it before the processor is used.
@@ -71,11 +72,15 @@ private:
     struct Settings
     {
         std::vector<float> values;   // normalised, in the order of compareParams
+        std::vector<float> other;    // what the other slot holds (empty = never used)
         int slot = 0;
-        int param = -1;              // as an undo step: the one control it is about (index into compareParams), -1 = all (A / B switch)
+        int param = -1;              // as an undo step: the one control it is about (index into compareParams), -1 = all (A / B switch),
+                                     // kCopyStep = none, but what the other slot holds (Copy to B / A)
         bool sameAs (const Settings&) const noexcept;       // slot and values
         bool nothingToDo (const Settings& now) const noexcept;   // applying this step to these settings would change nothing
     };
+
+    static constexpr int kCopyStep = -2;
 
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int parameterIndex, bool gestureIsStarting) override;

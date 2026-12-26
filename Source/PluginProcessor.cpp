@@ -41,6 +41,16 @@ namespace
         const float v = raw->load();
         return isFiniteSample (v) ? v : def;
     }
+
+    bool sameValues (const std::vector<float>& a, const std::vector<float>& b) noexcept
+    {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (std::abs (a[i] - b[i]) > 1.0e-6f)
+                return false;
+        return true;
+    }
 }
 
 HanamiAudioProcessor::HanamiAudioProcessor()
@@ -436,16 +446,13 @@ juce::AudioProcessorEditor* HanamiAudioProcessor::createEditor()
 //==============================================================================
 bool HanamiAudioProcessor::Settings::sameAs (const Settings& o) const noexcept
 {
-    if (slot != o.slot || values.size() != o.values.size())
-        return false;
-    for (size_t i = 0; i < values.size(); ++i)
-        if (std::abs (values[i] - o.values[i]) > 1.0e-6f)
-            return false;
-    return true;
+    return slot == o.slot && sameValues (values, o.values);
 }
 
 bool HanamiAudioProcessor::Settings::nothingToDo (const Settings& now) const noexcept
 {
+    if (param == kCopyStep)
+        return slot == now.slot && sameValues (other, now.other);
     if (param < 0)
         return sameAs (now);
     const auto i = (size_t) param;
@@ -460,13 +467,20 @@ HanamiAudioProcessor::Settings HanamiAudioProcessor::captureSettings() const
         s.values.push_back (rp->getValue());
     const juce::ScopedLock sl (compareLock);
     s.slot = activeSlot;
+    s.other = slotValues[1 - activeSlot];
     return s;
 }
 
-// Sets the one control the step is about, or all of them and the slot (A / B switch).
+// Sets the one control the step is about, or all of them and the slot (A / B switch), or what the other slot holds (copy).
 // Not called with compareLock held: setting a parameter calls into the host.
 void HanamiAudioProcessor::applySettings (const Settings& s)
 {
+    if (s.param == kCopyStep)
+    {
+        const juce::ScopedLock sl (compareLock);
+        slotValues[1 - s.slot] = s.other;
+        return;
+    }
     if (s.param < 0)
     {
         const auto current = captureSettings();
@@ -535,13 +549,14 @@ juce::uint32 HanamiAudioProcessor::nowMs() const noexcept
     return testClock != nullptr ? testClock() : juce::Time::getMillisecondCounter();
 }
 
-// The settings as they are now, before the control param is moved (-1 = before an A / B switch).
+// The settings as they are now, before the control param is moved (-1 = before an A / B switch, kCopyStep = before a copy).
 void HanamiAudioProcessor::markUndoStep (int param)
 {
     auto cur = captureSettings();
     cur.param = param;
     const juce::ScopedLock sl (compareLock);
-    if (! undoStack.empty() && undoStack.back().sameAs (cur))
+    // (a copy leaves the active slot as it was, that does not make it a step that led nowhere)
+    if (param != kCopyStep && ! undoStack.empty() && undoStack.back().param != kCopyStep && undoStack.back().sameAs (cur))
         undoStack.back().param = param;   // the step before led back to where it began: this one takes its place
     else
         undoStack.push_back (cur);
@@ -594,7 +609,7 @@ void HanamiAudioProcessor::undo()
         lastGestureParam = -1;   // the next move of the same control is a step of its own, however soon it comes
     }
     applySettings (target);
-    if (target.slot != cur.slot)
+    if (target.slot != cur.slot || target.param == kCopyStep)
         slotStateChanged();
 }
 
@@ -617,7 +632,7 @@ void HanamiAudioProcessor::redo()
     }
     markUndoStep (target.param);
     applySettings (target);
-    if (target.slot != slotBefore)
+    if (target.slot != slotBefore || target.param == kCopyStep)
         slotStateChanged();
 }
 
@@ -666,8 +681,13 @@ void HanamiAudioProcessor::setActiveSlot (int slot)
 void HanamiAudioProcessor::copyActiveSlotToOther()
 {
     const auto cur = captureSettings();
+    if (sameValues (cur.values, cur.other))
+        return;
+    markUndoStep (kCopyStep);
     {
         const juce::ScopedLock sl (compareLock);
+        redoStack.clear();
+        lastGestureParam = -1;
         slotValues[activeSlot] = cur.values;
         slotValues[1 - activeSlot] = cur.values;
     }
