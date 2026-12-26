@@ -2075,5 +2075,66 @@ static int coreTests()
         HanamiAudioProcessor p;
         checkText ("the one program has a name (hosts list it)", String (p.getNumPrograms()) + " " + p.getProgramName (0), "1 Default");
     }
+
+    // ---------------------------------------------------------------- Auto Gain under Listen Harmonics
+    // It goes on measuring the compressed signal that is not heard: on before the start of the audio, while the Threshold
+    // moves and when Listen goes back to Off, its amount is that of a twin that never listened.
+    say ("Auto Gain under Listen Harmonics:");
+    {
+        const double sr = 48000.0;
+        const int block = 480;
+        auto make = [&] (float listen)
+        {
+            auto p = std::make_unique<HanamiAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, sr, block);
+            for (const auto& s : { std::pair<const char*, float> { "thresh", -40.0f }, { "ratio", 2.0f }, { "attack", 5.0f }, { "release", 120.0f },
+                                   { "autogain", 1.0f }, { "listen", listen } })
+                p->apvts.getParameter (s.first)->setValueNotifyingHost (p->apvts.getParameter (s.first)->convertTo0to1 (s.second));
+            p->prepareToPlay (sr, block);
+            return p;
+        };
+        auto plain = make (0.0f), solo = make (2.0f);
+        const auto signal = makeSignal (sr, 9.0);
+        AudioBuffer<float> a (2, block), b (2, block);
+        MidiBuffer m;
+        float apart = 0.0f, after = 0.0f, plainPeak = 0.0f, amount = 0.0f, lowest = 100.0f;
+        int apartAt = 0;
+        const int perSecond = (int) sr / block;
+        for (int k = 0; k < 9 * perSecond; ++k)
+        {
+            for (int c = 0; c < 2; ++c)
+            {
+                a.copyFrom (c, 0, signal, c, k * block, block);
+                b.copyFrom (c, 0, signal, c, k * block, block);
+            }
+            if (k == 4 * perSecond)
+                for (auto* p : { plain.get(), solo.get() })
+                    p->apvts.getParameter ("thresh")->setValueNotifyingHost (p->apvts.getParameter ("thresh")->convertTo0to1 (-10.0f));
+            if (k == 7 * perSecond)
+                solo->apvts.getParameter ("listen")->setValueNotifyingHost (0.0f);
+            plain->processBlock (a, m);
+            solo->processBlock (b, m);
+            const float d = std::abs (plain->autoGainDb.load() - solo->autoGainDb.load());
+            if (d > apart)
+            {
+                apart = d;
+                apartAt = k;
+            }
+            if (k == 4 * perSecond - 1)
+                amount = plain->autoGainDb.load();
+            if (k > 4 * perSecond)
+                lowest = jmin (lowest, plain->autoGainDb.load());
+            if (k >= 7 * perSecond + 5)   // 50 ms after Off: past the 20 ms fade and the latency
+                for (int i = 0; i < block; ++i)
+                {
+                    after = jmax (after, std::abs (a.getSample (0, i) - b.getSample (0, i)));
+                    plainPeak = jmax (plainPeak, std::abs (a.getSample (0, i)));
+                }
+        }
+        // (the whole signal is measured half a millisecond early: that shows for some 10 ms where the amount moves fast)
+        check1 ("the amount is never more than 0.5 dB from that of a twin with Listen Off", apart < 0.5f, String (apart, 3) + " dB at " + String ((double) apartAt / perSecond, 2) + " s");
+        check1 ("  (which goes up to " + String (amount, 1) + " dB and falls when the Threshold is raised, to " + String (lowest, 1) + " dB)", amount > 10.0f && lowest < amount - 6.0f);
+        check1 ("  ... and with Listen back at Off so is the output", after < 0.012f * plainPeak, String (Decibels::gainToDecibels (after / plainPeak), 1) + " dB");
+    }
     return fails;
 }

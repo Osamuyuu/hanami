@@ -131,6 +131,7 @@ void HanamiAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 
     dryRing.setSize (numCh, juce::jmax (1, latency));
     dryNow.setSize (numCh, maxBlock);
+    wholeNow.setSize (numCh, maxBlock);
 
     sGain.reset (sampleRate, 0.02);
     sBypass.reset (sampleRate, 0.02);
@@ -215,7 +216,7 @@ void HanamiAudioProcessor::resetState()
     sMix.setCurrentAndTargetValue (juce::jlimit (0.0f, 100.0f, numberOr (rawMix, defMix)) / 100.0f);
     sDelta.setCurrentAndTargetValue (listen == (int) Listen::delta ? 1.0f : 0.0f);
     sSolo.setCurrentAndTargetValue (listen == (int) Listen::harmonics ? 1.0f : 0.0f);
-    agHold = 0;
+    agWhole = 0;
     resetAutoGain();
     bypassSettled.store (rawBypass->load() > 0.5f);
     audioSeen.store (false);
@@ -357,7 +358,8 @@ float HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int 
     auto up = oversampling->processSamplesUp (juce::dsp::AudioBlock<const float> (block));
     float* chans[kMaxChannels] = { up.getChannelPointer (0), nCh > 1 ? up.getChannelPointer (1) : nullptr };
     const int nUp = (int) up.getNumSamples();
-    const float gr = comp.process (chans, nCh, nUp);
+    const bool soloed = agWhole > 0 || sSolo.isSmoothing() || sSolo.getTargetValue() > 0.0f;
+    const float gr = comp.process (chans, nCh, nUp, soloed ? wholeNow.getArrayOfWritePointers() : nullptr);
     if (osDelayLen > 0)
     {
         int pos = osDelayPos;
@@ -389,33 +391,29 @@ float HanamiAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, int 
         const float delta = sDelta.getNextValue();   // Listen Delta: 1 = the dry signal taken out of the output
         const float solo = sSolo.getNextValue();     // Listen Harmonics: 1 = harmonics only (the compressor leaves out the rest)
 
-        // While only the harmonics are heard the wet signal is far quieter than the input: the loudness match
-        // waits (and for the latency after it) instead of running up to its limit.
+        // While only the harmonics are heard (and for the latency after it) the wet signal here is far quieter than
+        // the compressed one: the loudness match goes on with the whole signal the compressor hands over beside it.
+        // (Until 1.2.1 it stood still: at 0 dB if Listen was on when the audio started, at the old amount if a control
+        // was moved meanwhile.)
         if (solo > 0.0f)
-            agHold = latency + 16;
-        const bool measure = agHold == 0;
-        if (! measure)
-            --agHold;
+            agWhole = latency + 16;
+        const bool fromWhole = agWhole > 0;
+        if (fromWhole)
+            --agWhole;
 
         for (int c = 0; c < nCh; ++c)
         {
             const double d = juce::jlimit ((double) -kWetLimit, (double) kWetLimit, (double) dryNow.getSample (c, i));
-            const double w = buffer.getSample (c, start + i);
+            const double w = fromWhole ? wholeNow.getSample (c, i) : buffer.getSample (c, start + i);
             const double kd = hpD[c].process (shelfD[c].process (d));
             const double kw = hpW[c].process (shelfW[c].process (w));
-            if (measure)
-            {
-                accD += kd * kd;
-                accW += kw * kw;
-            }
+            accD += kd * kd;
+            accW += kw * kw;
         }
         const float agNow = (float) agGain;
-        if (measure)
-        {
-            agGain += agStep;
-            if (++agCount == kAgBlock)
-                updateAutoGain();
-        }
+        agGain += agStep;
+        if (++agCount == kAgBlock)
+            updateAutoGain();
         const float ag = 1.0f + (agNow - 1.0f) * autoBlend;
         const float dryMix = solo > 0.0f ? (1.0f - mix) * (1.0f - solo) : 1.0f - mix;
 

@@ -131,6 +131,7 @@ private:
     int osDelayLen = 0, osDelayPos = 0;
 
     juce::AudioBuffer<float> dryRing, dryNow;   // the input delayed by the oversampling latency
+    juce::AudioBuffer<float> wholeNow;          // the compressed signal as it is without Listen (filled only while agWhole needs it)
     int dryPos = 0;
     juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix, sDelta, sSolo;
     std::atomic<bool> bypassSettled { false };   // the output is the bypassed input in full (the fade to Bypass is over)
@@ -138,7 +139,7 @@ private:
     std::atomic<bool> resetPending { false };    // a reset() left to the next block (see reset())
     std::atomic<juce::uint32> lastBlockMs { 0 }; // when the last block ended (nowMs())
     juce::uint32 stoppedAfterMs = 500;           // a pause this long or longer between two blocks: the audio had stopped
-    int agHold = 0;   // samples left during which the auto-gain measurement stays frozen (Listen: Harmonics)
+    int agWhole = 0;   // samples left during which the auto gain measures wholeNow instead of the output (Listen: Harmonics)
 
     // auto gain: slow K-weighted loudness match of the output to the dry input (same as Tamer)
     Biquad shelfD[2], hpD[2], shelfW[2], hpW[2];

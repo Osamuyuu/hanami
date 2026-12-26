@@ -592,6 +592,24 @@ lv = db(np.sqrt(np.mean(ys[w, 0] ** 2))) - db(np.sqrt(np.mean(yr[w, 0] ** 2)))
 pk = float(np.max(np.abs(ys[9 * fs:int(9.6 * fs)]))) / float(np.max(np.abs(yr[9 * fs:int(9.6 * fs)])))
 check("Auto Gain is where it was when Listen Harmonics is switched off again", abs(lv) < 0.3 and pk < 1.1,
       f"level {lv:+.2f} dB, peak x{pk:.2f} against a run without Listen")
+# ... and it must not stand still meanwhile either: on from the start it would never leave 0 dB, and a Threshold raised
+# while listening would leave it at the old, now far too large amount
+x, yo, lat, _ = run("lis_ag_h_off", sine(fs, 1000, 4.0, 10 ** (L / 20)), fs, dict(Ph, **{"Auto Gain": "@1"}))
+x, yh, lat, _ = run("lis_ag_h_on", sine(fs, 1000, 4.0, 10 ** (L / 20)), fs, dict(Ph, Listen="Harmonics", **{"Auto Gain": "@1"}))
+ho = np.array([bin_amp(yo[-fs:, 0], fs, 1000 * k) for k in (2, 3, 4, 5)])
+hh = np.array([bin_amp(yh[-fs:, 0], fs, 1000 * k) for k in (2, 3, 4, 5)])
+check("Listen Harmonics on from the start, Auto Gain on: 2nd..5th are the ones in the normal output (within 2 %)",
+      float(np.max(np.abs(hh - ho) / ho)) < 0.02, f"level {db(hh[0]) - db(ho[0]):+.2f} dB")
+move = at(3 * fs, "Threshold", "-10")
+x, yr, lat, _ = run("lis_ag_move_ref", voice[:fs * 7], fs, dict(PAg, Threshold="-40"), extra=move)
+x, ys, lat, _ = run("lis_ag_move", voice[:fs * 7], fs, dict(PAg, Threshold="-40"),
+                    extra=move + at(5 * fs // 2, "Listen", "Harmonics") + at(5 * fs, "Listen", "Off"))
+back = slice(5 * fs + int(0.03 * fs), 7 * fs)   # after the 20 ms fade
+lv = max(abs(db(np.sqrt(np.mean(ys[i:i + fs // 10, 0] ** 2))) - db(np.sqrt(np.mean(yr[i:i + fs // 10, 0] ** 2))))
+         for i in range(back.start, back.stop - fs // 10, fs // 10))
+pk = [db(float(np.max(np.abs(y_[back])))) for y_ in (ys, yr)]
+check("Threshold raised from -40 to -10 dB under Listen Harmonics, then Off: at once the output of a run without Listen (within 0.1 dB)",
+      lv < 0.1, f"largest difference over 0.1 s: {lv:.2f} dB, peak {pk[0]:+.1f} dBFS against {pk[1]:+.1f}")
 for mode in ("Delta", "Harmonics"):
     x, y, lat, _ = run("lis_byp_" + mode, noise, fs, dict(Pl, Listen=mode, **{"Bypass": "@1"}))
     err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
