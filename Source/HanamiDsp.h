@@ -59,8 +59,10 @@ public:
     /** Leave out the compressed signal and keep only the generated harmonics (Listen: Harmonics). Glides. */
     void setHarmonicsOnly (bool on) noexcept { soloTarget = on ? 1.0f : 0.0f; }
 
-    /** In place. Returns the largest gain reduction (dB) reached in the block. */
-    float process (float* const* channels, int numChannels, int numSamples) noexcept;
+    /** In place. Returns the largest gain reduction (dB) reached in the block.
+        whole, if given, gets the compressed signal with its harmonics at the plain sample rate, also while Listen:
+        Harmonics leaves the compressed signal out of the output: the loudness match goes on measuring that. */
+    float process (float* const* channels, int numChannels, int numSamples, float* const* whole = nullptr) noexcept;
 
     float getGainReductionDb() const noexcept { return gr; }
 

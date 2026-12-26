@@ -120,6 +120,8 @@ struct GestureCounter : AudioProcessorParameter::Listener
     void parameterGestureChanged (int, bool starting) override { (starting ? begun : ended)++; }
 };
 
+static int coreTests();   // at the end of this file
+
 int main (int argc, char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -155,6 +157,7 @@ int main (int argc, char* argv[])
         say (String (ok ? "  PASS " : "  FAIL ") + what + ": '" + got + "'" + (ok ? String() : ", want '" + want + "'"));
     };
 
+    fails += coreTests();
     say ("processor tests:");
     // processBlock before prepareToPlay must come straight back (and leave the audio alone)
     {
@@ -1792,4 +1795,415 @@ int main (int argc, char* argv[])
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
     return fails == 0 ? 0 : 4;
+}
+
+//==============================================================================
+// Checks of the processor alone, without a window. Returns how many of them failed.
+static int coreTests()
+{
+    int fails = 0;
+    auto check1 = [&] (const String& what, bool ok, const String& detail = {})
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + (detail.isEmpty() ? String() : ": " + detail));
+    };
+    auto checkText = [&] (const String& what, const String& got, const String& want)
+    {
+        check1 (what, got == want, "'" + got + "'" + (got == want ? String() : ", want '" + want + "'"));
+    };
+
+    // ---------------------------------------------------------------- Copy to B / A
+    // Which slot is active and what each of the two holds (Threshold / Gain; "-" = never used), read from the state
+    auto slots = [] (HanamiAudioProcessor& p)
+    {
+        MemoryBlock mb;
+        p.getStateInformation (mb);
+        const auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        const auto* compare = xml != nullptr ? xml->getChildByName ("Compare") : nullptr;
+        if (compare == nullptr)
+            return String ("no slots in the state");
+        String held[2] { "-", "-" };
+        for (auto* slot : compare->getChildWithTagNameIterator ("Slot"))
+            held[slot->getIntAttribute ("index") & 1] = String (slot->getDoubleAttribute ("thresh"), 1) + "/" + String (slot->getDoubleAttribute ("gain"), 1);
+        return String (compare->getIntAttribute ("active") == 0 ? "on A" : "on B") + ", A " + held[0] + ", B " + held[1];
+    };
+    // a control moved by hand (a gesture), more than 0.4 s before whatever comes next
+    auto move = [] (HanamiAudioProcessor& p, const char* id, float v, uint32 pauseMs = 1000)
+    {
+        auto* prm = p.apvts.getParameter (id);
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+        prm->endChangeGesture();
+        fakeMs += pauseMs;
+    };
+    struct HostSide : AudioProcessorListener
+    {
+        int stateChanged = 0;
+        void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { stateChanged += d.nonParameterStateChanged ? 1 : 0; }
+    };
+
+    say ("Copy to B / A is an Undo step:");
+    {
+        HanamiAudioProcessor p;
+        HostSide host;
+        p.setClockForTesting (fakeClock);
+        p.addListener (&host);
+        move (p, "thresh", -20.0f);
+        move (p, "gain", -3.0f);
+        p.setActiveSlot (1);
+        move (p, "thresh", -40.0f);
+        move (p, "gain", 5.0f);
+        p.setActiveSlot (0);
+        checkText ("two different slots", slots (p), "on A, A -20.0/-3.0, B -40.0/5.0");
+        const int steps = p.getHistorySizeForTesting();
+        p.copyActiveSlotToOther();
+        checkText ("Copy to B", slots (p), "on A, A -20.0/-3.0, B -20.0/-3.0");
+        check1 ("  ... adds one step", p.getHistorySizeForTesting() - steps == 1, String (p.getHistorySizeForTesting() - steps));
+        int told = host.stateChanged;
+        p.undo();
+        checkText ("  ... Undo brings back what B held and leaves A alone", slots (p), "on A, A -20.0/-3.0, B -40.0/5.0");
+        check1 ("  ... and tells the host that the saved state has changed", host.stateChanged > told);
+        told = host.stateChanged;
+        p.redo();
+        checkText ("  ... Redo copies again", slots (p), "on A, A -20.0/-3.0, B -20.0/-3.0");
+        check1 ("  ... and tells the host", host.stateChanged > told);
+        told = host.stateChanged;
+        const int size = p.getHistorySizeForTesting();
+        p.copyActiveSlotToOther();
+        check1 ("Copy once more, both slots the same: no step, nothing to tell the host",
+                p.getHistorySizeForTesting() == size && host.stateChanged == told);
+
+        // the copy leaves the active slot as it was: the step after it must not take its place in the history
+        p.setActiveSlot (1);
+        p.undo();
+        checkText ("switch to B straight after the copy, then Undo: on A again, B still the copy", slots (p), "on A, A -20.0/-3.0, B -20.0/-3.0");
+        p.undo();
+        checkText ("  ... the second Undo: the copy", slots (p), "on A, A -20.0/-3.0, B -40.0/5.0");
+        p.undo();
+        checkText ("  ... the third: the switch before the copy", slots (p), "on B, A -20.0/-3.0, B -40.0/5.0");
+        p.redo();
+        p.redo();
+        p.redo();
+        checkText ("  ... Redo x3", slots (p), "on B, A -20.0/-3.0, B -20.0/-3.0");
+        p.undo();
+        p.undo();
+        move (p, "gain", 1.0f);
+        check1 ("a new move after the copy was undone: nothing left to redo", ! p.canRedo());
+
+        // a control moved just before and just after the copy: three steps, not one
+        move (p, "thresh", -21.0f, 50);
+        p.copyActiveSlotToOther();
+        fakeMs += 50;
+        move (p, "thresh", -22.0f);
+        checkText ("Threshold, Copy, Threshold within 0.1 s", slots (p), "on A, A -22.0/1.0, B -21.0/1.0");
+        p.undo();
+        checkText ("  ... first Undo: the second move", slots (p), "on A, A -21.0/1.0, B -21.0/1.0");
+        p.undo();
+        checkText ("  ... second: the copy", slots (p), "on A, A -21.0/1.0, B -40.0/5.0");
+        p.undo();
+        checkText ("  ... third: the first move", slots (p), "on A, A -20.0/1.0, B -40.0/5.0");
+
+        // the host's automation goes on after the copy: the step is about the other slot only
+        p.copyActiveSlotToOther();
+        auto* thresh = p.apvts.getParameter ("thresh");
+        thresh->setValueNotifyingHost (thresh->convertTo0to1 (-25.0f));
+        p.undo();
+        checkText ("the host moves Threshold after the copy, Undo: B back, Threshold where the host put it", slots (p), "on A, A -25.0/1.0, B -40.0/5.0");
+        p.redo();
+        checkText ("  ... Redo: B as the copy had left it", slots (p), "on A, A -25.0/1.0, B -20.0/1.0");
+        p.removeListener (&host);
+    }
+    {
+        // a slot that was never used starts as a copy of the other one when it is first chosen: Undo of a copy into it
+        // makes it such a slot again
+        HanamiAudioProcessor p;
+        p.setClockForTesting (fakeClock);
+        move (p, "thresh", -20.0f);
+        p.copyActiveSlotToOther();
+        checkText ("Copy into a slot never used", slots (p), "on A, A -20.0/0.0, B -20.0/0.0");
+        p.undo();
+        checkText ("  ... Undo: never used again", slots (p), "on A, A -20.0/0.0, B -");
+        move (p, "thresh", -30.0f);
+        p.setActiveSlot (1);
+        checkText ("  ... and it starts as a copy of A as it is now", slots (p), "on B, A -30.0/0.0, B -30.0/0.0");
+    }
+    {
+        // Random moves, switches, copies, Undo and Redo against a model of what each of them is about
+        struct Step { int kind; int slot; float before[2], after[2]; bool usedBefore; };   // kind 0 = move, 1 = switch away from slot, 2 = copy into slot
+        int wrong = 0, actions = 0, copiesUndone = 0;
+        String firstWrong;
+        Random rng (2026);
+        for (int run = 0; run < 60; ++run)
+        {
+            HanamiAudioProcessor p;
+            p.setClockForTesting (fakeClock);
+            float held[2][2] { { -18.0f, 0.0f }, { 0.0f, 0.0f } };   // slot: Threshold, Gain
+            bool used[2] { true, false };
+            int active = 0;
+            std::vector<Step> past, future;
+            String done;
+            for (int k = 0; k < 40; ++k)
+            {
+                const int what = rng.nextInt (8);
+                auto& now = held[active];
+                auto& other = held[1 - active];
+                const bool same = used[1 - active] && now[0] == other[0] && now[1] == other[1];
+                if (what <= 1)
+                {
+                    // few values, so that the same ones come up again and again
+                    const int id = rng.nextInt (2);
+                    const float v = id == 0 ? -10.0f * (float) (1 + rng.nextInt (3)) : 2.0f * (float) rng.nextInt (3);
+                    done << (id == 0 ? " t" : " g") << v;
+                    if (now[id] != v)
+                    {
+                        Step s { 0, active, { now[0], now[1] }, { now[0], now[1] }, true };
+                        s.after[id] = v;
+                        past.push_back (s);
+                        future.clear();
+                        now[id] = v;
+                    }
+                    move (p, id == 0 ? "thresh" : "gain", v);
+                }
+                else if (what == 2)
+                {
+                    done << " switch";
+                    past.push_back ({ 1, active, {}, {}, true });
+                    future.clear();
+                    if (! used[1 - active])
+                    {
+                        used[1 - active] = true;
+                        other[0] = now[0];
+                        other[1] = now[1];
+                    }
+                    active = 1 - active;
+                    p.setActiveSlot (active);
+                }
+                else if (what <= 4)
+                {
+                    done << " copy";
+                    if (! same)
+                    {
+                        past.push_back ({ 2, 1 - active, { other[0], other[1] }, { now[0], now[1] }, used[1 - active] });
+                        future.clear();
+                        used[1 - active] = true;
+                        other[0] = now[0];
+                        other[1] = now[1];
+                    }
+                    p.copyActiveSlotToOther();
+                }
+                else if (what <= 6)
+                {
+                    done << " undo";
+                    if (! past.empty())
+                    {
+                        const auto s = past.back();
+                        past.pop_back();
+                        future.push_back (s);
+                        if (s.kind == 1)
+                            active = s.slot;
+                        else
+                            std::copy (s.before, s.before + 2, held[s.slot]);
+                        if (s.kind == 2)
+                        {
+                            used[s.slot] = s.usedBefore;
+                            ++copiesUndone;
+                        }
+                    }
+                    p.undo();
+                }
+                else
+                {
+                    done << " redo";
+                    if (! future.empty())
+                    {
+                        const auto s = future.back();
+                        future.pop_back();
+                        past.push_back (s);
+                        if (s.kind == 1)
+                            active = 1 - s.slot;
+                        else
+                            std::copy (s.after, s.after + 2, held[s.slot]);
+                        if (s.kind == 2)
+                            used[s.slot] = true;
+                    }
+                    p.redo();
+                }
+                ++actions;
+                auto text = [&] (int s) { return used[s] ? String (held[s][0], 1) + "/" + String (held[s][1], 1) : String ("-"); };
+                const auto want = String (active == 0 ? "on A" : "on B") + ", A " + text (0) + ", B " + text (1);
+                const auto got = slots (p);
+                if (got != want || p.canUndo() != ! past.empty() || p.canRedo() != ! future.empty())
+                {
+                    ++wrong;
+                    if (firstWrong.isEmpty())
+                        firstWrong = "after" + done + ": " + got + (p.canUndo() ? " undo" : "") + (p.canRedo() ? " redo" : "")
+                                       + ", want " + want + (past.empty() ? "" : " undo") + (future.empty() ? "" : " redo");
+                    break;
+                }
+            }
+        }
+        check1 ("60 random sequences of moves, switches, copies, Undo and Redo end where a model does (" + String (actions) + " actions, "
+                    + String (copiesUndone) + " copies undone)", wrong == 0 && copiesUndone > 50, wrong == 0 ? String() : String (wrong) + " do not; the first " + firstWrong);
+    }
+
+    // ---------------------------------------------------------------- typed numbers
+    // The value boxes and a host's own text field go through the same function of the parameter.
+    say ("numbers the way people type them:");
+    {
+        HanamiAudioProcessor p;
+        struct Typed { const char* id; const char* text; const char* shown; };
+        const Typed typed[] = {
+            // read as before
+            { "thresh", "-18", "-18.0 dB" }, { "thresh", "- 18", "-18.0 dB" }, { "thresh", "-18.0 dB", "-18.0 dB" }, { "thresh", "4", "4.0 dB" },
+            { "thresh", "6", "6.0 dB" }, { "thresh", "-6,5", "-6.5 dB" }, { "thresh", "-200", "-80.0 dB" }, { "gain", "+4", "4.0 dB" },
+            { "gain", "25", "12.0 dB" }, { "gain", ".5", "0.5 dB" }, { "gain", "-.5", "-0.5 dB" }, { "gain", "-,5", "-0.5 dB" }, { "mix", "5.", "5 %" },
+            { "mix", "50%", "50 %" }, { "attack", "0.15", "0.15 ms" }, { "release", "0012", "12 ms" }, { "release", "1200", "500 ms" },
+            // Threshold: 25 is meant as -25 (there is nothing above +6 dB); a plus sign says otherwise
+            { "thresh", "25", "-25.0 dB" }, { "thresh", "25 dB", "-25.0 dB" }, { "thresh", "6,5", "-6.5 dB" }, { "thresh", "200", "-80.0 dB" },
+            { "thresh", "+25", "6.0 dB" }, { "thresh", "\xef\xbc\x8b" "25", "6.0 dB" },
+            // full-width digits, signs, comma, point, percent sign; minus sign, en dash, em dash, full-width hyphen
+            { "thresh", "\xef\xbc\x8d" "18", "-18.0 dB" }, { "thresh", "\xef\xbc\x8d\xef\xbc\x91\xef\xbc\x98", "-18.0 dB" },
+            { "thresh", "\xe2\x88\x92" "18", "-18.0 dB" }, { "thresh", "\xe2\x80\x93" "18", "-18.0 dB" }, { "thresh", "\xe2\x80\x94" "18", "-18.0 dB" },
+            { "gain", "4\xef\xbc\x8c" "5", "4.5 dB" }, { "gain", "4\xef\xbc\x8e" "5", "4.5 dB" }, { "mix", "\xef\xbc\x96\xef\xbc\x90\xef\xbc\x85", "60 %" },
+            // a decimal comma, also with three digits after it: no control here reaches 1000
+            { "gain", "3,5", "3.5 dB" }, { "attack", "0,250", "0.25 ms" }, { "release", "2,500", "2.5 ms" },
+            // thousands, where nothing else can be meant
+            { "release", "1,200.5", "500 ms" }, { "release", "1 200", "500 ms" },
+            // the first number only, never two of them in one
+            { "mix", "1/3", "1 %" }, { "mix", "12 34", "12 %" }, { "mix", "10-20", "10 %" }, { "gain", "3.5.7", "3.5 dB" }, { "harm", "50 % (100 %)", "50 %" },
+            { "thresh", "-10 -20", "-10.0 dB" }, { "ratio", "4:1", "4:1" }, { "ratio", "8\xef\xbc\x9a" "1", "8:1" }, { "ratio", "1,5:1", "1.5:1" },
+            // no number: the value stays where it is
+            { "thresh", "\xef\xbc\x8d", "-30.0 dB" }, { "thresh", ".", "-30.0 dB" }, { "mix", "\xec\x8b\xad", "80 %" }, { "gain", "nan", "2.0 dB" } };
+        struct Start { const char* id; float value; };
+        const Start start[] = { { "thresh", -30.0f }, { "mix", 80.0f }, { "gain", 2.0f }, { "ratio", 1.0f } };
+        for (const auto& s : start)
+            p.apvts.getParameter (s.id)->setValueNotifyingHost (p.apvts.getParameter (s.id)->convertTo0to1 (s.value));
+        for (const auto& t : typed)
+        {
+            auto* prm = p.apvts.getParameter (t.id);
+            checkText (prm->getName (100) + " \"" + String::fromUTF8 (t.text) + "\"", prm->getText (prm->getValueForText (String::fromUTF8 (t.text)), 100), t.shown);
+        }
+        // pasted by accident: a long text must not hold up the window
+        const auto t0 = Time::getMillisecondCounterHiRes();
+        auto* gain = p.apvts.getParameter ("gain");
+        const float v = gain->convertFrom0to1 (gain->getValueForText (String::repeatedString ("x ", 500000) + "3"));
+        check1 ("a million characters before the number: read in less than a second", std::abs (v - 3.0f) < 0.001f && Time::getMillisecondCounterHiRes() - t0 < 1000.0,
+                String (v, 1) + " dB");
+    }
+
+    // ---------------------------------------------------------------- program name
+    {
+        HanamiAudioProcessor p;
+        checkText ("the one program has a name (hosts list it)", String (p.getNumPrograms()) + " " + p.getProgramName (0), "1 Default");
+    }
+
+    // ---------------------------------------------------------------- Auto Gain under Listen Harmonics
+    // It goes on measuring the compressed signal that is not heard: on before the start of the audio, while the Threshold
+    // moves and when Listen goes back to Off, its amount is that of a twin that never listened.
+    say ("Auto Gain under Listen Harmonics:");
+    {
+        const double sr = 48000.0;
+        const int block = 480;
+        auto make = [&] (float listen)
+        {
+            auto p = std::make_unique<HanamiAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, sr, block);
+            struct Start { const char* id; float value; };
+            const Start start[] = { { "thresh", -40.0f }, { "ratio", 2.0f }, { "attack", 5.0f }, { "release", 120.0f }, { "autogain", 1.0f }, { "listen", listen } };
+            for (const auto& s : start)
+                p->apvts.getParameter (s.id)->setValueNotifyingHost (p->apvts.getParameter (s.id)->convertTo0to1 (s.value));
+            p->prepareToPlay (sr, block);
+            return p;
+        };
+        auto plain = make (0.0f), solo = make (2.0f);
+        const auto signal = makeSignal (sr, 9.0);
+        AudioBuffer<float> a (2, block), b (2, block);
+        MidiBuffer m;
+        float apart = 0.0f, after = 0.0f, plainPeak = 0.0f, amount = 0.0f, lowest = 100.0f;
+        int apartAt = 0;
+        const int perSecond = (int) sr / block;
+        for (int k = 0; k < 9 * perSecond; ++k)
+        {
+            for (int c = 0; c < 2; ++c)
+            {
+                a.copyFrom (c, 0, signal, c, k * block, block);
+                b.copyFrom (c, 0, signal, c, k * block, block);
+            }
+            if (k == 4 * perSecond)
+                for (auto* p : { plain.get(), solo.get() })
+                    p->apvts.getParameter ("thresh")->setValueNotifyingHost (p->apvts.getParameter ("thresh")->convertTo0to1 (-10.0f));
+            if (k == 7 * perSecond)
+                solo->apvts.getParameter ("listen")->setValueNotifyingHost (0.0f);
+            plain->processBlock (a, m);
+            solo->processBlock (b, m);
+            const float d = std::abs (plain->autoGainDb.load() - solo->autoGainDb.load());
+            if (d > apart)
+            {
+                apart = d;
+                apartAt = k;
+            }
+            if (k == 4 * perSecond - 1)
+                amount = plain->autoGainDb.load();
+            if (k > 4 * perSecond)
+                lowest = jmin (lowest, plain->autoGainDb.load());
+            if (k >= 7 * perSecond + 5)   // 50 ms after Off: past the 20 ms fade and the latency
+                for (int i = 0; i < block; ++i)
+                {
+                    after = jmax (after, std::abs (a.getSample (0, i) - b.getSample (0, i)));
+                    plainPeak = jmax (plainPeak, std::abs (a.getSample (0, i)));
+                }
+        }
+        // (the whole signal is measured half a millisecond early: that shows for some 10 ms where the amount moves fast)
+        check1 ("the amount is never more than 0.5 dB from that of a twin with Listen Off", apart < 0.5f, String (apart, 3) + " dB at " + String ((double) apartAt / perSecond, 2) + " s");
+        check1 ("  (which goes up to " + String (amount, 1) + " dB and falls when the Threshold is raised, to " + String (lowest, 1) + " dB)", amount > 10.0f && lowest < amount - 6.0f);
+        check1 ("  ... and with Listen back at Off so is the output", after < 0.012f * plainPeak, String (Decibels::gainToDecibels (after / plainPeak), 1) + " dB");
+    }
+
+    // ---------------------------------------------------------------- Auto Gain at its limit
+    // What the window needs to say so: true only while the match would take more than Auto Gain gives.
+    {
+        const double sr = 48000.0;
+        const int block = 480;
+        HanamiAudioProcessor p;
+        p.setPlayConfigDetails (2, 2, sr, block);
+        auto set = [&p] (const char* id, float v) { p.apvts.getParameter (id)->setValueNotifyingHost (p.apvts.getParameter (id)->convertTo0to1 (v)); };
+        auto play = [&] (float peak)
+        {
+            AudioBuffer<float> b (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < 1000; ++k)   // 10 s
+            {
+                for (int i = 0; i < block; ++i)
+                    for (int c = 0; c < 2; ++c)
+                        b.setSample (c, i, peak * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * (k * block + i) / sr));
+                p.processBlock (b, m);
+            }
+        };
+        auto checkAmount = [&] (const String& what, float want, bool atMax)
+        {
+            const float db = p.autoGainDb.load();
+            check1 (what, std::abs (db - want) < 0.2f && p.autoGainAtMax.load() == atMax, String (db, 1) + (p.autoGainAtMax.load() ? " dB (max)" : " dB"));
+        };
+        set ("ratio", 3.0f);
+        set ("harm", 0.0f);
+        set ("attack", 0.1f);
+        set ("release", 500.0f);
+        set ("thresh", -20.0f);
+        p.prepareToPlay (sr, block);
+        play (0.5f);
+        checkAmount ("Auto Gain, a sine at -6 dBFS, 8:1, Threshold -20 dB", 12.2f, false);   // (20 - 6.02) * 7 / 8
+        set ("thresh", -70.0f);
+        play (0.5f);
+        checkAmount ("  ... Threshold -70 dB: 56 dB would be needed, 24 is all there is", HanamiAudioProcessor::kAutoGainMaxDb, true);
+        set ("thresh", -30.0f);
+        play (0.5f);
+        checkAmount ("  ... Threshold -30 dB: no longer at the limit", 21.0f, false);
+        set ("thresh", -70.0f);
+        play (0.5f);
+        p.reset();
+        play (0.0f);
+        check1 ("  ... and not after a reset", ! p.autoGainAtMax.load());
+    }
+    return fails;
 }

@@ -1,7 +1,9 @@
 #include "Params.h"
 
 #include <cmath>
+#include <limits>
 #include <memory>
+#include <string>
 
 namespace hanami
 {
@@ -44,16 +46,20 @@ namespace
     // filled in once it exists.
 
     // version hint: 1 = parameters of Hanami 1.0, 2 = added in 1.1, 3 = added in 1.2 (keeps the Audio Unit parameter order)
+    // minusLeftOut (Threshold): a number above the top of the range is meant negative, unless a "+" stands before it.
+    // ("25" for -25 dB used to become the top, +6 dB, which switches the compressor off.)
     void addFloat (juce::AudioProcessorValueTreeState::ParameterLayout& l, const juce::String& id,
-                   const juce::String& name, Range range, float def, FloatAttr attr, int version = 1)
+                   const juce::String& name, Range range, float def, FloatAttr attr, int version = 1, bool minusLeftOut = false)
     {
         // the number in the text; text without a number leaves the value where it is (0 would be 0 dB of Threshold, 0 % of Mix)
         auto self = std::make_shared<juce::AudioParameterFloat*> (nullptr);
-        attr = attr.withValueFromStringFunction ([self, def] (const juce::String& s)
+        const float negativeAbove = minusLeftOut ? range.end : std::numeric_limits<float>::infinity();
+        attr = attr.withValueFromStringFunction ([self, def, negativeAbove] (const juce::String& s)
         {
             float v = 0.0f;
-            if (parseNumber (s, v))
-                return v;
+            bool plus = false;
+            if (parseNumber (s, v, &plus))
+                return v > negativeAbove && ! plus ? -v : v;
             return *self != nullptr ? (*self)->get() : def;
         });
         auto p = std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, version }, name, range, def, attr);
@@ -100,18 +106,92 @@ namespace
         const int named = listenNames().indexOf (text.trim(), true);
         return named >= 0 ? named : indexNow;
     }
+
+    // What a character counts as in a number box: the full-width forms (a Korean or Japanese keyboard writes them) and
+    // the typographic dashes are the plain ones, the other spaces a space; '?' = cannot be part of a number.
+    char plainCharacter (juce::juce_wchar c) noexcept
+    {
+        if (c >= 0xff01 && c <= 0xff5e)
+            c -= 0xff01 - '!';
+        switch (c)
+        {
+            case 0x2212:                                            // minus sign
+            case 0x2013:                                            // en dash
+            case 0x2014: return '-';                                // em dash
+            case '\t':
+            case 0x00a0:                                            // no-break space
+            case 0x2009:                                            // thin space
+            case 0x202f:                                            // narrow no-break space
+            case 0x3000: return ' ';                                // full-width space
+            default:     return c > 0 && c < 0x80 ? (char) c : '?';
+        }
+    }
 }
 
-bool parseNumber (const juce::String& text, float& value)
+bool parseNumber (const juce::String& text, float& value, bool* plusSign)
 {
-    auto t = text.replaceCharacter ((juce::juce_wchar) 0x2212, '-')    // minus sign
-                 .replaceCharacter ((juce::juce_wchar) 0x2013, '-');   // en dash
-    if (t.containsChar (',') && ! t.containsChar ('.'))
-        t = t.replaceCharacter (',', '.');                              // decimal comma
-    t = t.retainCharacters ("-0123456789.");
-    if (! t.containsAnyOf ("0123456789"))
+    std::string s;
+    for (auto p = text.getCharPointer(); ! p.isEmpty();)
+        s += plainCharacter (p.getAndAdvance());
+    auto charAt = [&s] (size_t i) { return i < s.size() ? s[i] : '\0'; };
+    auto digitAt = [&charAt] (size_t i) { return charAt (i) >= '0' && charAt (i) <= '9'; };
+
+    size_t i = 0;
+    while (i < s.size() && ! digitAt (i))
+        ++i;
+    if (i == s.size())
         return false;
-    value = t.getFloatValue();
+
+    // before the first digit: the point of ".5", then the sign, which may stand apart ("- 18")
+    size_t before = i;
+    const bool startsWithPoint = before > 0 && (s[before - 1] == '.' || s[before - 1] == ',');
+    if (startsWithPoint)
+        --before;
+    while (before > 0 && s[before - 1] == ' ')
+        --before;
+    const char sign = before > 0 ? s[before - 1] : '\0';
+    if (plusSign != nullptr)
+        *plusSign = sign == '+';
+
+    std::string number (sign == '-' ? "-" : "");
+    auto takeDigits = [&]
+    {
+        while (digitAt (i))
+            number += s[i++];
+    };
+    if (startsWithPoint)
+    {
+        number += '.';
+        takeDigits();
+    }
+    else
+    {
+        // Thousands, where nothing else can be meant: groups of three behind a space ("1 200"), or behind a comma when a
+        // point follows ("1,200.5"). Any other comma is a decimal comma, also with three digits after it: no control of
+        // Hanami reaches 1000.
+        const size_t first = i;
+        takeDigits();
+        if (i - first <= 3 && s[first] != '0')
+        {
+            const char separator = charAt (i);
+            size_t end = i;
+            while (charAt (end) == separator && digitAt (end + 1) && digitAt (end + 2) && digitAt (end + 3) && ! digitAt (end + 4))
+                end += 4;
+            if (separator == ' ' || (separator == ',' && charAt (end) == '.'))
+                while (i < end)
+                {
+                    ++i;
+                    takeDigits();
+                }
+        }
+        if (charAt (i) == '.' || charAt (i) == ',')
+        {
+            number += '.';
+            ++i;
+            takeDigits();
+        }
+    }
+    value = juce::String (number).getFloatValue();
     return true;
 }
 
@@ -119,7 +199,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout l;
 
-    addFloat (l, pid::thresh,  "Threshold", Range (kThreshMin, kThreshMax, 0.1f), -18.0f, fmt ("dB", 1));
+    addFloat (l, pid::thresh,  "Threshold", Range (kThreshMin, kThreshMax, 0.1f), -18.0f, fmt ("dB", 1), 1, true);
     addChoice (l, pid::ratio, "Ratio", ratioNames(), 2, ratioFromText, ChoiceAttr(), 1);
     addFloat (l, pid::attack,  "Attack",  skewed (0.1f, 100.0f, 10.0f, 0.01f), 10.0f, fmtAttack());
     addFloat (l, pid::release, "Release", skewed (1.0f, 500.0f, 80.0f, 0.1f), 100.0f, fmt ("ms", 0));

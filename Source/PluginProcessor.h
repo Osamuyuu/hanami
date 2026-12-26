@@ -34,7 +34,7 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    const juce::String getProgramName (int) override { return "Default"; }   // (hosts list it)
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -48,14 +48,15 @@ public:
     // Listen are monitoring switches and are left alone. An undo step is taken whenever a control starts
     // being moved (parameter gesture), so automation played by the host never adds to the history. A step
     // belongs to the control that was moved: Undo and Redo set that one only and leave alone what the host has
-    // moved meanwhile. An A / B switch is a step of its own that sets every control.
+    // moved meanwhile. An A / B switch is a step of its own that sets every control; Copy to B / A is one that
+    // changes what the other slot holds and moves no control.
     bool canUndo() const;
     bool canRedo() const;
     void undo();
     void redo();
     int getActiveSlot() const;
     void setActiveSlot (int slot);      // 0 = A, 1 = B; an empty slot starts as a copy of the current settings
-    void copyActiveSlotToOther();
+    void copyActiveSlotToOther();       // no step if the other slot holds the same already
     int getHistorySizeForTesting() const;
     // Tests only: replaces the millisecond clock that tells one move of a control from the next (Undo) and
     // running audio from stopped audio (reset() during the fade to Bypass). Set it before the processor is used.
@@ -64,6 +65,8 @@ public:
     // for the editor: peaks / largest gain reduction since the editor last read them
     std::atomic<float> inPeak[2] {}, outPeak[2] {}, grPeak { 0.0f };
     std::atomic<float> autoGainDb { 0.0f };   // current auto-gain amount (estimated even while it is off)
+    static constexpr float kAutoGainMaxDb = 24.0f;   // the most it can be
+    std::atomic<bool> autoGainAtMax { false };       // the match would need more than that: the output stays quieter than the input
     std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its displays on new audio
     int uiWidth = 920, uiHeight = 596;
 
@@ -71,11 +74,15 @@ private:
     struct Settings
     {
         std::vector<float> values;   // normalised, in the order of compareParams
+        std::vector<float> other;    // what the other slot holds (empty = never used)
         int slot = 0;
-        int param = -1;              // as an undo step: the one control it is about (index into compareParams), -1 = all (A / B switch)
+        int param = -1;              // as an undo step: the one control it is about (index into compareParams), -1 = all (A / B switch),
+                                     // kCopyStep = none, but what the other slot holds (Copy to B / A)
         bool sameAs (const Settings&) const noexcept;       // slot and values
         bool nothingToDo (const Settings& now) const noexcept;   // applying this step to these settings would change nothing
     };
+
+    static constexpr int kCopyStep = -2;
 
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int parameterIndex, bool gestureIsStarting) override;
@@ -126,6 +133,7 @@ private:
     int osDelayLen = 0, osDelayPos = 0;
 
     juce::AudioBuffer<float> dryRing, dryNow;   // the input delayed by the oversampling latency
+    juce::AudioBuffer<float> wholeNow;          // the compressed signal as it is without Listen (filled only while agWhole needs it)
     int dryPos = 0;
     juce::SmoothedValue<float> sGain, sBypass, sAuto, sMix, sDelta, sSolo;
     std::atomic<bool> bypassSettled { false };   // the output is the bypassed input in full (the fade to Bypass is over)
@@ -133,7 +141,7 @@ private:
     std::atomic<bool> resetPending { false };    // a reset() left to the next block (see reset())
     std::atomic<juce::uint32> lastBlockMs { 0 }; // when the last block ended (nowMs())
     juce::uint32 stoppedAfterMs = 500;           // a pause this long or longer between two blocks: the audio had stopped
-    int agHold = 0;   // samples left during which the auto-gain measurement stays frozen (Listen: Harmonics)
+    int agWhole = 0;   // samples left during which the auto gain measures wholeNow instead of the output (Listen: Harmonics)
 
     // auto gain: slow K-weighted loudness match of the output to the dry input (same as Tamer)
     Biquad shelfD[2], hpD[2], shelfW[2], hpW[2];

@@ -35,9 +35,10 @@ constexpr float kThreshMin = -80.0f, kThreshMax = 6.0f;
 enum class Listen { off = 0, delta = 1, harmonics = 2 };
 inline juce::StringArray listenNames() { return { "Off", "Delta", "Harmonics" }; }
 
-/** Text typed into a value box -> the number in it. Takes "1,5" as 1.5 and the typographic minus as "-".
-    False (and no value) when there is no number in the text at all. */
-bool parseNumber (const juce::String& text, float& value);
+/** Text typed into a value box -> the first number in it ("4:1" is 4, "1/3" is 1). A comma is a decimal comma ("3,5"),
+    except in "1,200.5"; "1 200" is 1200. Full-width characters and the typographic dashes count as the plain ones.
+    False (and no value) when there is no number in the text at all. plusSign, if given: whether a "+" stood before it. */
+bool parseNumber (const juce::String& text, float& value, bool* plusSign = nullptr);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

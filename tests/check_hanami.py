@@ -251,7 +251,12 @@ for gdb in (6.0, -12.0):
     check(f"Gain {gdb:+.0f} dB", abs(got - gdb) < 0.05, f"measured {got:+.3f} dB")
 x, y, lat, _ = run("bypass", noise, fs, dict(COMMON, Threshold="-60", Gain="9", Bypass="@1"))
 err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
-check("Bypass = input delayed by the reported latency", err < 1e-6, f"latency {lat} samples, max error {err:.1e}")
+check("Bypass = input delayed by the reported latency, bit for bit", err == 0.0, f"latency {lat} samples, max error {err:.1e}")
+x, y, lat, _ = run("bypass_switched", noise, fs, dict(COMMON, Threshold="-60", Gain="9", **{"Auto Gain": "@1"}),
+                   extra=at(fs // 2, "Bypass", "@1") + at(3 * fs // 2, "Bypass", "@0"))
+seg = slice(fs // 2 + 2048, 3 * fs // 2)   # from the end of the 20 ms cross-fade to the switch back
+off = float(np.mean(y[seg, 0] != x[seg.start - lat:seg.stop - lat, 0]))
+check("Bypass switched on while playing: bit for bit the input once the fade is over", off == 0.0, f"{100 * off:.1f} % of the samples differ")
 # the oversampling filters keep everything up to 20 kHz and roll off above it, so test the audio band:
 # noise up to 16 kHz must come out as the input delayed by exactly the reported latency (no phase bending)
 from scipy.signal import butter, sosfilt
@@ -381,6 +386,10 @@ check('host text: Ratio "8" is 8:1; Mix emptied and Threshold "abc" stay where t
       said == {"Ratio": "8:1", "Mix": "100 %", "Threshold": "-18.0 dB", "Gain": "-3.5 dB"}, str(said))
 line = next((l for l in out.splitlines() if l.startswith("units reported twice")), "not reported")
 check("no parameter hands the host its unit twice (value text and unit field)", line == "units reported twice: 0", line)
+_, _, _, out = run("host_text_2", voice[:fs], fs, {}, extra=["Threshold=25", "Gain=－3，5", "Ratio=8：1", "Mix=６０％", "Release=250 / 300"])
+said = dict(l.strip()[4:].split(" -> ", 1) for l in out.splitlines() if l.startswith("  set "))
+check('host text: Threshold "25" is -25 dB; full-width minus, comma, colon, digits and percent sign count as the plain ones; "250 / 300" is 250',
+      said == {"Threshold": "-25.0 dB", "Gain": "-3.5 dB", "Ratio": "8:1", "Mix": "60 %", "Release": "250 ms"}, str(said))
 
 for rate in (48000, 96000):
     x, y, lat, out = run(f"rate_{rate}", sine(rate, 1000, 2.0, 10 ** (-10 / 20)), rate,
@@ -588,10 +597,28 @@ lv = db(np.sqrt(np.mean(ys[w, 0] ** 2))) - db(np.sqrt(np.mean(yr[w, 0] ** 2)))
 pk = float(np.max(np.abs(ys[9 * fs:int(9.6 * fs)]))) / float(np.max(np.abs(yr[9 * fs:int(9.6 * fs)])))
 check("Auto Gain is where it was when Listen Harmonics is switched off again", abs(lv) < 0.3 and pk < 1.1,
       f"level {lv:+.2f} dB, peak x{pk:.2f} against a run without Listen")
+# ... and it must not stand still meanwhile either: on from the start it would never leave 0 dB, and a Threshold raised
+# while listening would leave it at the old, now far too large amount
+x, yo, lat, _ = run("lis_ag_h_off", sine(fs, 1000, 4.0, 10 ** (L / 20)), fs, dict(Ph, **{"Auto Gain": "@1"}))
+x, yh, lat, _ = run("lis_ag_h_on", sine(fs, 1000, 4.0, 10 ** (L / 20)), fs, dict(Ph, Listen="Harmonics", **{"Auto Gain": "@1"}))
+ho = np.array([bin_amp(yo[-fs:, 0], fs, 1000 * k) for k in (2, 3, 4, 5)])
+hh = np.array([bin_amp(yh[-fs:, 0], fs, 1000 * k) for k in (2, 3, 4, 5)])
+check("Listen Harmonics on from the start, Auto Gain on: 2nd..5th are the ones in the normal output (within 2 %)",
+      float(np.max(np.abs(hh - ho) / ho)) < 0.02, f"level {db(hh[0]) - db(ho[0]):+.2f} dB")
+move = at(3 * fs, "Threshold", "-10")
+x, yr, lat, _ = run("lis_ag_move_ref", voice[:fs * 7], fs, dict(PAg, Threshold="-40"), extra=move)
+x, ys, lat, _ = run("lis_ag_move", voice[:fs * 7], fs, dict(PAg, Threshold="-40"),
+                    extra=move + at(5 * fs // 2, "Listen", "Harmonics") + at(5 * fs, "Listen", "Off"))
+back = slice(5 * fs + int(0.03 * fs), 7 * fs)   # after the 20 ms fade
+lv = max(abs(db(np.sqrt(np.mean(ys[i:i + fs // 10, 0] ** 2))) - db(np.sqrt(np.mean(yr[i:i + fs // 10, 0] ** 2))))
+         for i in range(back.start, back.stop - fs // 10, fs // 10))
+pk = [db(float(np.max(np.abs(y_[back])))) for y_ in (ys, yr)]
+check("Threshold raised from -40 to -10 dB under Listen Harmonics, then Off: at once the output of a run without Listen (within 0.1 dB)",
+      lv < 0.1, f"largest difference over 0.1 s: {lv:.2f} dB, peak {pk[0]:+.1f} dBFS against {pk[1]:+.1f}")
 for mode in ("Delta", "Harmonics"):
     x, y, lat, _ = run("lis_byp_" + mode, noise, fs, dict(Pl, Listen=mode, **{"Bypass": "@1"}))
     err = float(np.max(np.abs(y[lat:, 0] - x[:len(x) - lat, 0])))
-    check(f"Bypass with Listen {mode} = the input delayed", err < 1e-6, f"max error {err:.1e}")
+    check(f"Bypass with Listen {mode} = the input delayed, bit for bit", err == 0.0, f"max error {err:.1e}")
     x, y, lat, _ = run("lis_sw_" + mode, tone1, fs, Ph, extra=at(fs, "Listen", mode) + at(2 * fs, "Listen", "Off"))
     c, top = click(y, (fs, 2 * fs), lat, fs)
     check(f"switching Listen {mode} on and off does not click", c < 1.05 and db(top) < -70.0,

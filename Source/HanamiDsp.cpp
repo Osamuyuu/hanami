@@ -44,7 +44,7 @@ void Compressor::updateCoefficients() noexcept
     aR = (float) std::exp (-1.0 / (juce::jmax (0.01, (double) releaseMs) * 1.0e-3 * fs));
 }
 
-float Compressor::process (float* const* ch, int numChannels, int numSamples) noexcept
+float Compressor::process (float* const* ch, int numChannels, int numSamples, float* const* whole) noexcept
 {
     constexpr float dbToNep = 0.11512925464970229f;   // ln(10) / 20
     const int n = std::min (numChannels, nCh);
@@ -108,6 +108,8 @@ float Compressor::process (float* const* ch, int numChannels, int numSamples) no
             dcX[c] = h;
             dcY[c] = std::abs (hb) < 1.0e-30 ? 0.0 : hb;
             ch[c][i] = plain ? x + (float) hb : x * (1.0f - solo) + (float) hb;
+            if (whole != nullptr && i % (1 << kOversamplingFactorLog2) == 0)   // (no filter: only its loudness is of interest)
+                whole[c][i >> kOversamplingFactorLog2] = x + (float) hb;
         }
     }
     return grMax;
