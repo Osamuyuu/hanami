@@ -1,6 +1,8 @@
 #include "HanamiTheme.h"
 
 #include <atomic>
+#include <cmath>
+#include <iterator>
 
 namespace hanami
 {
@@ -23,13 +25,14 @@ namespace
         o.folderName = "Hanami";
         o.osxLibrarySubFolder = "Application Support";
         o.storageFormat = juce::PropertiesFile::storeAsXML;
-        o.millisecondsBeforeSaving = -1;   // saved explicitly in setTheme()
+        o.millisecondsBeforeSaving = -1;   // saved explicitly in ThemeManager::save()
         return o;
     }
 
     juce::Colour c (juce::uint32 argb) { return juce::Colour (argb); }
 
-    // White and cherry-blossom pink (the default).
+    // White and cherry-blossom pink (the default). Every text colour is at least 4.5 : 1 against what it is written
+    // on, everything that shows a value (lines, pointers, bars) at least 3 : 1 (measured by tools/HanamiUiShot).
     Palette makeSakura()
     {
         Palette p;
@@ -38,41 +41,50 @@ namespace
         p.bar = c (0xfffbe4ec);
         p.field = c (0xffffffff);
         p.line = c (0xffefd0dc);
-        p.text = c (0xff5a3947);
-        p.textDim = c (0xff7f5767);      // deep enough for small labels on the light background
-        p.title = c (0xffd65a86);
-        p.accent = c (0xffec85a6);
-        p.accentText = c (0xffc54a78);
-        p.knobTrack = c (0xfff6dde6);
+        p.outline = c (0xffe2b1c4);
+        p.text = c (0xff4f2f3d);
+        p.textDim = c (0xff755060);
+        p.title = c (0xffb63363);
+        p.accent = c (0xffd95583);
+        p.accentText = c (0xffb1386a);
+        p.knobTrack = c (0xfff8e6ed);
         p.knobTop = c (0xffffffff);
-        p.knobBottom = c (0xfff9e6ed);
-        p.knobRim = c (0xffebc6d4);
-        p.knobPointer = c (0xffc54a78);
+        p.knobBottom = c (0xfffbeaf0);
+        p.knobRim = c (0xffe6b9ca);
+        p.knobPointer = c (0xffb8396a);
         p.knobShadow = c (0x2a8c4766);
-        p.buttonOn = c (0xfff8c6d6);
-        p.buttonOnText = c (0xff6a2843);
-        p.bypassOn = c (0xffef8396);
+        p.buttonOn = c (0xfff6b6cc);
+        p.buttonOnText = c (0xff4f1c31);
+        p.buttonOnLine = c (0xffd95583);
+        p.warnOn = c (0xffc43a5d);
+        p.warnOnText = juce::Colours::white;
         p.popupBg = c (0xfffff7fa);
         p.popupHighlight = c (0xfff9d6e2);
         p.popupHighlightText = c (0xff4a2633);
         p.editorBg = c (0xffffffff);
-        p.thresh = c (0xffe2a71e);
-        p.threshText = c (0xffa7720b);
-        p.gr = c (0xff5aaee6);           // sky blue
-        p.grFill = c (0x335aaee6);
-        p.grText = c (0xff2476b3);       // deeper sky blue: numbers must read on the light background
-        p.inTop = c (0x80f3a9c0);      // lighter than the gain reduction so the two read apart
-        p.inBottom = c (0x30f9cdd9);
-        p.outLine = c (0xff8c4766);
-        p.meterWell = c (0xfff8e7ee);
-        p.meterLow = c (0xfff6b6c9);
-        p.meterHigh = c (0xffd9466f);
-        p.meterClip = c (0xffd23a5f);
+        p.thresh = c (0xffb07a00);
+        p.threshHalo = c (0xd9ffffff);
+        p.threshText = c (0xff855900);
+        p.gr = c (0xff2676b3);           // sky blue, deep enough to read as a line
+        p.grBar = c (0xff2f8fce);
+        p.grFill = c (0x2e5aaee6);
+        p.grText = c (0xff1f6dab);
+        p.grOff = c (0xff7a8a99);
+        p.grOffFill = c (0x187a8a99);
+        p.inTop = c (0x66f3a9c0);        // lighter than the gain reduction so the two read apart
+        p.inBottom = c (0x2af9cdd9);
+        p.inLine = c (0xffcb5580);
+        p.outLine = c (0xff6b2a49);
+        p.meterWell = c (0xfffbeef3);
+        p.meterLow = c (0xffd55f89);
+        p.meterHigh = c (0xffb02555);
+        p.over = c (0xffc8102e);
+        p.overText = juce::Colours::white;
         p.petal = c (0x26f08aad);
         p.petalCentre = c (0xffe8a3b8);
         p.flowerEye = c (0xffc54a78);
         p.readoutBg = c (0xf5ffffff);
-        p.readoutLine = c (0xffefd0dc);
+        p.readoutLine = c (0xffe2b1c4);
         return p;
     }
 
@@ -84,9 +96,10 @@ namespace
         p.bg = c (0xff0a0c12);
         p.bar = c (0xff10131b);
         p.field = c (0xff10131b);
-        p.line = c (0xff1f2430);
-        p.text = c (0xffc9ced8);
-        p.textDim = c (0xff8b93a3);      // a little lighter than Tamer's, so small labels read
+        p.line = c (0xff262c39);
+        p.outline = c (0xff3a4252);
+        p.text = c (0xffd5dae3);
+        p.textDim = c (0xff9ba4b4);
         p.title = c (0xfff2a93b);
         p.accent = c (0xfff2a93b);
         p.accentText = c (0xfff2a93b);
@@ -94,32 +107,40 @@ namespace
         p.knobTop = c (0xff2c313d);
         p.knobBottom = c (0xff14171e);
         p.knobRim = c (0xff3a404d);
-        p.knobPointer = juce::Colours::white.withAlpha (0.9f);
+        p.knobPointer = juce::Colours::white;
         p.knobShadow = juce::Colours::transparentBlack;
         p.buttonOn = c (0xff2f6f4a);
         p.buttonOnText = juce::Colours::white;
-        p.bypassOn = c (0xff8a3b3b);
+        p.buttonOnLine = c (0xff58a77b);
+        p.warnOn = c (0xffa63c3c);
+        p.warnOnText = juce::Colours::white;
         p.popupBg = c (0xff151924);
         p.popupHighlight = c (0xff2a3040);
         p.popupHighlightText = juce::Colours::white;
         p.editorBg = c (0xff151924);
         p.thresh = c (0xfff5c518);
+        p.threshHalo = c (0xb010131b);
         p.threshText = c (0xfff5c518);
         p.gr = c (0xff6cc6ff);           // sky blue
+        p.grBar = c (0xff6cc6ff);
         p.grFill = c (0x386cc6ff);
         p.grText = c (0xff6cc6ff);
+        p.grOff = c (0xff728394);
+        p.grOffFill = c (0x20728394);
         p.inTop = c (0xd9474d5c);
         p.inBottom = c (0x40474d5c);
-        p.outLine = c (0xffe6e6e6);
-        p.meterWell = c (0xff10131b);
+        p.inLine = c (0xff8f9ab2);
+        p.outLine = c (0xfff0f0f0);
+        p.meterWell = c (0xff1c212c);
         p.meterLow = c (0xff3fbf5f);
         p.meterHigh = c (0xffe0483e);
-        p.meterClip = c (0xffe0483e);
+        p.over = c (0xffd32f2f);
+        p.overText = juce::Colours::white;
         p.petal = juce::Colours::transparentBlack;
         p.petalCentre = c (0xfff2a93b);
         p.flowerEye = c (0xff10131b);
-        p.readoutBg = c (0xe0151924);
-        p.readoutLine = juce::Colours::transparentBlack;
+        p.readoutBg = c (0xf0151924);
+        p.readoutLine = c (0xff3a4252);
         return p;
     }
 }
@@ -168,9 +189,32 @@ ThemeId ThemeManager::loadSaved()
     return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
 }
 
+float ThemeManager::loadSavedScale()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return 1.0f;
+    juce::PropertiesFile props (file, settingsOptions());
+    const float s = (float) props.getDoubleValue ("scale", 1.0);
+    for (float k : kScales)
+        if (std::abs (s - k) < 0.01f)
+            return k;
+    return 1.0f;      // anything else (a damaged file) is 100 %
+}
+
 ThemeManager::ThemeManager()
 {
     gTheme = (int) loadSaved();
+    scale = loadSavedScale();
+    noteFile();
+}
+
+// One key at a time, into the file as it is now: what another copy of the plug-in has saved meanwhile stays.
+void ThemeManager::save (const char* key, const juce::var& value)
+{
+    juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+    props.setValue (key, value);
+    props.saveIfNeeded();
     noteFile();
 }
 
@@ -191,22 +235,26 @@ void ThemeManager::syncWithFile()
     fileTime = t;
     fileSize = size;
     const auto saved = loadSaved();
-    if (saved != currentTheme())
+    const auto savedScale = loadSavedScale();
+    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f)
     {
         gTheme = (int) saved;
+        scale = savedScale;
         sendSynchronousChangeMessage();
     }
+}
+
+void ThemeManager::setScale (float s)
+{
+    scale = juce::jlimit (kScales[0], kScales[std::size (kScales) - 1], s);
+    save ("scale", (double) scale);
+    sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setTheme (ThemeId id)
 {
     gTheme = (int) id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("theme", themeName (id));
-        props.saveIfNeeded();
-    }
-    noteFile();
+    save ("theme", themeName (id));
     sendSynchronousChangeMessage();
 }
 

@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 
+#include <iterator>
+
 #include "Params.h"
 
 using namespace hanami;
@@ -43,6 +45,12 @@ namespace
             g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
         }
     }
+
+    /** The text the bar at the bottom shows while the mouse is over the component. */
+    void setHint (juce::Component& c, const juce::String& hint) { c.getProperties().set ("hint", hint); }
+
+    constexpr int kHintHeight = 30;      // the bar at the bottom
+    constexpr int kMenuScaleBase = 10;   // the gear menu's item numbers for kScales
 
     void panel (juce::Graphics& g, juce::Rectangle<float> r)
     {
@@ -129,8 +137,8 @@ void HanamiKnob::valueTyped()
 void HanamiKnob::applyThemeColours()
 {
     valueLabel.setColour (juce::Label::backgroundColourId, pal().field);
-    valueLabel.setColour (juce::Label::outlineColourId, pal().line);
-    valueLabel.setColour (juce::TextEditor::outlineColourId, pal().line);
+    valueLabel.setColour (juce::Label::outlineColourId, pal().outline);
+    valueLabel.setColour (juce::TextEditor::outlineColourId, pal().outline);
 }
 
 void HanamiKnob::resized()
@@ -195,8 +203,9 @@ void GraphView::push (float inDb, float outDb, float grDb)
 
 void GraphView::resized()
 {
-    plot = getLocalBounds().toFloat().reduced (1.0f).withTrimmedLeft (34.0f).withTrimmedRight (10.0f)
-                                     .withTrimmedTop (10.0f).withTrimmedBottom (10.0f);
+    // left: the level scale, right: the scale of the gain reduction, below: what the traces are
+    plot = getLocalBounds().toFloat().reduced (1.0f).withTrimmedLeft (36.0f).withTrimmedRight (36.0f)
+                                     .withTrimmedTop (12.0f).withTrimmedBottom (27.0f);
 }
 
 float GraphView::yForDb (float db) const
@@ -207,6 +216,12 @@ float GraphView::yForDb (float db) const
 float GraphView::dbForY (float y) const
 {
     return kTopDb - (y - plot.getY()) / plot.getHeight() * (kTopDb - kBottomDb);
+}
+
+// The gain reduction hangs from the top edge: kGrRangeDb take 45 % of the height.
+float GraphView::yForGr (float db) const
+{
+    return plot.getY() + juce::jlimit (0.0f, kGrRangeDb, db) / kGrRangeDb * 0.45f * plot.getHeight();
 }
 
 bool GraphView::nearThreshold (juce::Point<float> pt) const
@@ -221,104 +236,119 @@ void GraphView::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
     panel (g, bounds);
 
-    g.setFont (uiFont (12.5f));
+    // bypassed: the compressor still runs (so switching back is seamless) but is not heard: its trace turns grey
+    const auto grLine = bypassed ? p.grOff : p.gr, grFill = bypassed ? p.grOffFill : p.grFill;
+    const auto axisFont = uiFont (13.5f);
+    const float axisH = axisFont.getHeight();
+    g.setFont (axisFont);
     for (int db : { 0, -12, -24, -36, -48, -60, -72 })
     {
         const float y = yForDb ((float) db);
         g.setColour (p.line.withAlpha (0.7f));
         g.drawHorizontalLine (juce::roundToInt (y), plot.getX(), plot.getRight());
         g.setColour (p.textDim);
-        g.drawText (juce::String (db), juce::Rectangle<float> (bounds.getX() + 1.0f, y - 8.0f, 30.0f, 16.0f),
-                    juce::Justification::centredRight);
+        g.drawText (juce::String (db), juce::Rectangle<float> (0.0f, y - axisH * 0.5f, plot.getX() - 6.0f, axisH),
+                    juce::Justification::centredRight, false);
     }
+    // the gain reduction is drawn to another scale than the levels: it stands on the right, in the colour of the trace
+    g.setColour (grLine);
+    for (int db : { 6, 12, 18, 24 })
+        g.fillRect (juce::Rectangle<float> (plot.getRight(), yForGr ((float) db) - 1.0f, 4.0f, 2.0f));
+    g.setColour (bypassed ? p.textDim : p.grText);
+    for (int db : { 6, 12, 18, 24 })
+        g.drawText (juce::String (-db), juce::Rectangle<float> (plot.getRight() + 7.0f, yForGr ((float) db) - axisH * 0.5f, 30.0f, axisH),
+                    juce::Justification::centredLeft, false);
 
     g.saveState();
     g.reduceClipRegion (plot.toNearestInt());
 
     const float dx = plot.getWidth() / (float) (kHistory - 1);
     auto idxAt = [this] (int k) { return (size_t) ((head + k) % kHistory); };
-
-    // input level
+    auto trace = [&] (auto yAt)
     {
-        juce::Path in;
-        in.startNewSubPath (plot.getX(), plot.getBottom());
-        for (int k = 0; k < kHistory; ++k)
-            in.lineTo (plot.getX() + (float) k * dx, yForDb (inH[idxAt (k)]));
-        in.lineTo (plot.getRight(), plot.getBottom());
-        in.closeSubPath();
-        g.setGradientFill (juce::ColourGradient (p.inTop, 0.0f, plot.getY(), p.inBottom, 0.0f, plot.getBottom(), false));
-        g.fillPath (in);
-    }
-    // output level
-    {
-        juce::Path out;
-        for (int k = 0; k < kHistory; ++k)
-        {
-            const float x = plot.getX() + (float) k * dx, y = yForDb (outH[idxAt (k)]);
-            if (k == 0) out.startNewSubPath (x, y);
-            else        out.lineTo (x, y);
-        }
-        g.setColour (p.outLine.withAlpha (0.8f));
-        g.strokePath (out, juce::PathStrokeType (1.3f));
-    }
-    // threshold
-    {
-        const float t = threshP->convertFrom0to1 (threshP->getValue());
-        const float y = yForDb (t);
-        const float a = hoverThresh || dragging ? 1.0f : 0.85f;
-        g.setColour (p.thresh.withAlpha (a));
-        g.drawLine (plot.getX(), y, plot.getRight(), y, hoverThresh || dragging ? 2.2f : 1.5f);
-        g.fillRoundedRectangle (plot.getX() + 10.0f, y - 3.5f, 40.0f, 7.0f, 3.0f);
-    }
-    // gain reduction, hanging from the top
-    {
-        const float pxPerDb = plot.getHeight() * 0.45f / kGrRangeDb;
-        juce::Path line, fill;
-        fill.startNewSubPath (plot.getX(), plot.getY());
+        juce::Path line;
         for (int k = 0; k < kHistory; ++k)
         {
             const float x = plot.getX() + (float) k * dx;
-            const float y = plot.getY() + juce::jmin (grH[idxAt (k)], kGrRangeDb) * pxPerDb;
-            fill.lineTo (x, y);
-            if (k == 0) line.startNewSubPath (x, y);
-            else        line.lineTo (x, y);
+            if (k == 0) line.startNewSubPath (x, yAt (idxAt (k)));
+            else        line.lineTo (x, yAt (idxAt (k)));
         }
-        fill.lineTo (plot.getRight(), plot.getY());
-        fill.closeSubPath();
-        // bypassed: the compressor still runs (so switching back is seamless) but is not heard: shown faintly
-        g.setColour (p.grFill.withMultipliedAlpha (bypassed ? 0.3f : 1.0f));
-        g.fillPath (fill);
-        g.setColour (p.gr.withMultipliedAlpha (bypassed ? 0.3f : 1.0f));
-        g.strokePath (line, juce::PathStrokeType (1.6f));
+        return line;
+    };
+    // the area between a trace and one edge of the plot
+    auto areaTo = [this] (juce::Path line, float edge)
+    {
+        line.lineTo (plot.getRight(), edge);
+        line.lineTo (plot.getX(), edge);
+        line.closeSubPath();
+        return line;
+    };
+    const auto in = trace ([this] (size_t i) { return yForDb (inH[i]); });
+    const auto out = trace ([this] (size_t i) { return yForDb (outH[i]); });
+    const auto gr = trace ([this] (size_t i) { return yForGr (grH[i]); });
+    const juce::PathStrokeType stroke (2.0f);
+
+    // the areas first, then the lines on top of them
+    g.setGradientFill (juce::ColourGradient (p.inTop, 0.0f, plot.getY(), p.inBottom, 0.0f, plot.getBottom(), false));
+    g.fillPath (areaTo (in, plot.getBottom()));
+    g.setColour (grFill);
+    g.fillPath (areaTo (gr, plot.getY()));
+    g.setColour (p.inLine);
+    g.strokePath (in, stroke);
+    g.setColour (p.outLine);
+    g.strokePath (out, stroke);
+    // threshold, with a halo so that it stands out from whatever it crosses
+    const float t = threshP->convertFrom0to1 (threshP->getValue());
+    {
+        const float y = yForDb (t), w = hoverThresh || dragging ? 3.0f : 2.0f;
+        g.setColour (p.threshHalo);
+        g.drawLine (plot.getX(), y, plot.getRight(), y, w + 3.0f);
+        g.setColour (p.thresh);
+        g.drawLine (plot.getX(), y, plot.getRight(), y, w);
+        g.fillRoundedRectangle (plot.getX() + 10.0f, y - 4.0f, 40.0f, 8.0f, 4.0f);
     }
+    g.setColour (grLine);
+    g.strokePath (gr, juce::PathStrokeType (2.4f));
     // threshold readout, above the line (below it when the line is at the very top)
     {
-        const float t = threshP->convertFrom0to1 (threshP->getValue());
         const float y = yForDb (t);
-        const auto font = uiFont (13.5f, true);
+        const auto font = uiFont (14.5f, true);
         const auto text = "Threshold " + juce::String (t, 1) + " dB";
-        auto box = juce::Rectangle<float> (plot.getX() + 56.0f, y - 24.0f,
-                                           juce::GlyphArrangement::getStringWidth (font, text) + 14.0f, 20.0f);
+        auto box = juce::Rectangle<float> (plot.getX() + 56.0f, y - 26.0f,
+                                           juce::GlyphArrangement::getStringWidth (font, text) + 16.0f, 21.0f);
         if (box.getY() < plot.getY() + 2.0f)
             box.setY (y + 5.0f);
         threshBox = box;
         readoutBox (g, box);
         g.setFont (font);
-        g.setColour (p.threshText.withAlpha (hoverThresh || dragging ? 1.0f : 0.9f));
+        g.setColour (p.threshText);
         g.drawText (text, box, juce::Justification::centred, false);
     }
     g.restoreState();
 
-    // current gain reduction
-    const float now = grH[(size_t) ((head - 1 + kHistory) % kHistory)];
-    const auto grFont = uiFont (17.0f, true);
-    const float grW = juce::GlyphArrangement::getStringWidth (grFont, "GR -00.0 dB") + 18.0f;   // fixed: no jumping
-    const auto grBox = juce::Rectangle<float> (plot.getRight() - grW - 6.0f, plot.getY() + 6.0f, grW, 26.0f);
-    readoutBox (g, grBox);
-    g.setFont (grFont);
-    g.setColour (p.grText.withMultipliedAlpha (bypassed ? 0.4f : 1.0f));
-    g.drawText ("GR " + (now >= 0.05f ? "-" + juce::String (now, 1) : juce::String ("0.0")) + " dB",
-                grBox.reduced (9.0f, 0.0f), juce::Justification::centredRight, false);
+    // what the traces are, each with a small piece of itself
+    {
+        const auto font = uiFont (13.5f);
+        const float y = plot.getBottom() + 5.0f, h = 18.0f;
+        float x = plot.getX();
+        g.setFont (font);
+        auto item = [&] (const juce::String& name, juce::Colour line, juce::Colour fill, bool hangs)
+        {
+            const juce::Rectangle<float> r (x, y + 4.0f, 20.0f, 10.0f);
+            g.setColour (fill);
+            g.fillRect (r);
+            g.setColour (line);
+            g.fillRect (fill.isTransparent() ? r.withSizeKeepingCentre (20.0f, 2.0f) : hangs ? r.withTop (r.getBottom() - 2.0f) : r.withHeight (2.0f));
+            const float w = juce::GlyphArrangement::getStringWidth (font, name) + 2.0f;
+            g.setColour (p.textDim);
+            g.drawText (name, juce::Rectangle<float> (r.getRight() + 6.0f, y, w, h), juce::Justification::centredLeft, false);
+            x = r.getRight() + 6.0f + w + 18.0f;
+        };
+        item ("IN", p.inLine, p.inTop, false);
+        item ("OUT", p.outLine, juce::Colours::transparentBlack, false);
+        item ("GR", grLine, grFill, true);
+        g.drawText (ko (u8"최근 6초"), juce::Rectangle<float> (x, y, plot.getRight() - x, h), juce::Justification::centredRight, false);
+    }
 }
 
 void GraphView::mouseMove (const juce::MouseEvent& e)
@@ -426,17 +456,22 @@ void MeterView::paint (juce::Graphics& g)
     panel (g, bounds);
 
     auto r = bounds.reduced (10.0f, 8.0f);
-    auto top = r.removeFromTop (20.0f);
+    auto top = r.removeFromTop (26.0f);
     auto bottom = r.removeFromBottom (18.0f);
-    r.removeFromTop (4.0f);
+    r.removeFromTop (6.0f);
     r.removeFromBottom (4.0f);
 
-    const float colW = r.getWidth() / 3.0f;
+    // the gain reduction in the middle is what one looks for first: the wider column, the larger number
+    const float midW = r.getWidth() * 0.40f, sideW = (r.getWidth() - midW) * 0.5f;
+    auto column = [&] (juce::Rectangle<float> area, int col)
+    {
+        return area.withX (col == 0 ? area.getX() : col == 1 ? area.getX() + sideW : area.getX() + sideW + midW).withWidth (col == 1 ? midW : sideW);
+    };
     auto mapY = [&r] (float db) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * r.getHeight(); };
 
-    auto levelColumn = [&] (int col, const float* v)
+    auto levelColumn = [&] (int col, const float* v, float held)
     {
-        auto c = juce::Rectangle<float> (r.getX() + colW * (float) col, r.getY(), colW, r.getHeight()).reduced (6.0f, 0.0f);
+        auto c = column (r, col).reduced (3.0f, 0.0f);
         const int nBars = stereo ? 2 : 1;
         const float bw = (c.getWidth() - 3.0f * (float) (nBars - 1)) / (float) nBars;
         for (int b = 0; b < nBars; ++b)
@@ -446,49 +481,70 @@ void MeterView::paint (juce::Graphics& g)
             g.fillRoundedRectangle (bar, 2.0f);
             g.setGradientFill (juce::ColourGradient (p.meterHigh, 0.0f, mapY (6.0f), p.meterLow, 0.0f, mapY (-40.0f), false));
             g.fillRoundedRectangle (bar.withTop (mapY (v[b])), 2.0f);
+            if (b == 0)
+                bars[col] = bar;
         }
-        g.setColour (p.line);
-        g.drawHorizontalLine (juce::roundToInt (mapY (0.0f)), c.getX(), c.getRight());
+        g.setColour (p.textDim);
+        g.fillRect (c.getX(), mapY (0.0f) - 0.5f, c.getWidth(), 1.0f);
+        if (held > -60.0f)
+        {
+            g.setColour (held > 0.0f ? p.over : p.text);
+            g.fillRect (c.getX(), mapY (held) - 1.0f, c.getWidth(), 2.0f);
+        }
     };
-    levelColumn (0, in);
-    levelColumn (2, out);
+    levelColumn (0, in, inHold);
+    levelColumn (2, out, outHold);
 
     // gain reduction: 0 at the top, 24 dB at the bottom
     {
-        auto c = juce::Rectangle<float> (r.getX() + colW, r.getY(), colW, r.getHeight()).reduced (10.0f, 0.0f);
+        auto c = column (r, 1).reduced (7.0f, 0.0f);
+        auto down = [&c] (float db) { return c.getHeight() * juce::jlimit (0.0f, 1.0f, db / 24.0f); };
         g.setColour (p.meterWell);
         g.fillRoundedRectangle (c, 2.0f);
-        g.setColour (p.gr.withMultipliedAlpha (bypassed ? 0.3f : 1.0f));
-        g.fillRoundedRectangle (c.withHeight (c.getHeight() * juce::jlimit (0.0f, 1.0f, gr / 24.0f)), 2.0f);
+        g.setColour (bypassed ? p.grOff : p.grBar);
+        g.fillRoundedRectangle (c.withHeight (down (gr)), 2.0f);
+        if (grHold >= 0.05f)
+        {
+            g.setColour (bypassed ? p.textDim : p.grText);
+            g.fillRect (c.getX(), c.getY() + juce::jmin (down (grHold), c.getHeight() - 2.0f), c.getWidth(), 2.0f);
+        }
+        bars[1] = c;
     }
 
-    g.setFont (uiFont (13.0f, true));
-    auto readout = [&] (int col, const juce::String& s, juce::Colour colour)
-    {
-        g.setColour (colour);
-        g.drawText (s, juce::Rectangle<float> (top.getX() + colW * (float) col - 6.0f, top.getY(), colW + 12.0f, top.getHeight()),
-                    juce::Justification::centred);
-    };
     auto dbText = [] (float v)
     {
-        const float r = std::round (v * 10.0f) / 10.0f;   // "-0.0" is never shown
-        return v <= -99.0f ? juce::String ("-inf") : juce::String (r == 0.0f ? 0.0f : r, 1);
+        const float r1 = std::round (v * 10.0f) / 10.0f;   // "-0.0" is never shown
+        return v <= -99.0f ? juce::String ("-inf") : juce::String (r1 == 0.0f ? 0.0f : r1, 1);
     };
-    readout (0, dbText (inHold), inHold > 0.0f ? p.meterClip : p.text);
-    readout (1, grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), p.grText.withMultipliedAlpha (bypassed ? 0.4f : 1.0f));
-    readout (2, dbText (outHold), outHold > 0.0f ? p.meterClip : p.text);
+    auto level = [&] (int col, float held)
+    {
+        const auto box = column (top, col).expanded (4.0f, 0.0f);
+        const bool over = held > 0.0f;                       // above 0 dBFS: white on red
+        if (over)
+        {
+            g.setColour (p.over);
+            g.fillRoundedRectangle (box.reduced (4.0f, 2.0f), 5.0f);
+        }
+        g.setColour (over ? p.overText : p.text);
+        g.setFont (uiFont (14.5f, true));
+        g.drawText (dbText (held), box, juce::Justification::centred, false);
+    };
+    level (0, inHold);
+    level (2, outHold);
+    g.setColour (bypassed ? p.textDim : p.grText);
+    g.setFont (uiFont (20.0f, true));
+    g.drawText (grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), column (top, 1).expanded (4.0f, 0.0f), juce::Justification::centred, false);
 
-    g.setFont (uiFont (12.5f, true));
+    g.setFont (uiFont (13.5f, true));
     g.setColour (p.textDim);
     const char* names[] = { "IN", "GR", "OUT" };
     for (int col = 0; col < 3; ++col)
-        g.drawText (names[col], juce::Rectangle<float> (bottom.getX() + colW * (float) col, bottom.getY(), colW, bottom.getHeight()),
-                    juce::Justification::centred);
+        g.drawText (names[col], column (bottom, col), juce::Justification::centred, false);
 }
 
 //==============================================================================
-HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
-    : AudioProcessorEditor (p), proc (p),
+MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
+    : proc (p), lnf (laf),
       threshKnob (p.apvts, pid::thresh, "Threshold"),
       kneeKnob (p.apvts, pid::knee, "Knee"),
       attackKnob (p.apvts, pid::attack, "Attack"),
@@ -498,7 +554,7 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
       gainKnob (p.apvts, pid::gain, "Gain"),
       graph (p)
 {
-    setLookAndFeel (&lnf);
+    setOpaque (true);
 
     gearButton.onClick = [this] { showSettingsMenu(); };
     addAndMakeVisible (gearButton);
@@ -506,22 +562,30 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     for (auto* k : knobs)
         addAndMakeVisible (*k);
     gainKnob.getSlider().getProperties().set ("bipolar", true);
-    harmKnob.getSlider().setTooltip ("Amount of harmonics. 100 % = 5 / 3 / 2 / 0.5 % (2nd to 5th) at 12 dB of gain reduction, 0 % = none");
+
+    setHint (gearButton, ko (u8"설정 — 테마 (Sakura / Dark), 화면 배율 (UI Scale), 맨 아래 줄은 버전"));
+    setHint (threshKnob, ko (u8"Threshold — 이 크기를 넘는 소리부터 누릅니다. 낮출수록 많이 눌립니다"));
+    setHint (kneeKnob, ko (u8"Knee — Threshold 근처에서 부드럽게 걸리는 폭. 0 dB = 딱 걸림, 클수록 일찍 · 부드럽게 걸림"));
+    setHint (attackKnob, ko (u8"Attack — 소리가 커진 뒤 누르기까지 걸리는 시간. 길수록 첫 타격이 살아남습니다"));
+    setHint (releaseKnob, ko (u8"Release — 누르던 것을 놓기까지 걸리는 시간. 짧을수록 빨리 원래 크기로 돌아옵니다"));
+    setHint (harmKnob, ko (u8"Harmonics — 누른 만큼 더해지는 배음의 양. 0 % = 배음 없음, 100 % = 기본, 200 % = 두 배"));
+    setHint (mixKnob, ko (u8"Mix — 누른 소리와 원음을 섞는 비율. 0 % = 원음, 100 % = 누른 소리만"));
+    setHint (gainKnob, ko (u8"Gain — 마지막에 나가는 크기 (-12 ~ +12 dB)"));
 
     // compare row
     for (int i = 0; i < 2; ++i)
     {
         auto& b = slotButtons[i];
         b.setButtonText (i == 0 ? "A" : "B");
-        b.setTooltip ("Two settings to switch between while listening. B starts as a copy of A. Bypass and Listen stay as they are");
+        setHint (b, ko (u8"A / B — 설정 두 벌을 번갈아 듣기. B는 A와 같은 값으로 시작합니다. Bypass와 Listen은 그대로"));
         b.onClick = [this, i] { proc.setActiveSlot (i); syncButtons(); };
         addAndMakeVisible (b);
     }
-    copyButton.setTooltip ("Copy the current settings to the other slot");
+    setHint (copyButton, ko (u8"Copy — 지금 설정을 반대쪽 (A ↔ B)에 복사"));
     copyButton.onClick = [this] { proc.copyActiveSlotToOther(); };
-    undoButton.setTooltip ("Undo the last change to the settings");
+    setHint (undoButton, ko (u8"Undo — 마지막으로 바꾼 설정을 되돌리기"));
     undoButton.onClick = [this] { proc.undo(); syncButtons(); };
-    redoButton.setTooltip ("Redo the change that was undone");
+    setHint (redoButton, ko (u8"Redo — 되돌린 것을 다시 적용하기"));
     redoButton.onClick = [this] { proc.redo(); syncButtons(); };
     for (auto* b : { &copyButton, &undoButton, &redoButton })
         addAndMakeVisible (*b);
@@ -532,19 +596,20 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     listenLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (listenLabel);
     const auto listenText = listenNames();
-    const char* listenTips[] = { "Normal output",
-                                 "Hear only what Hanami changes: the output minus the input (with Auto Gain on, its gain counts as a change)",
-                                 "Hear only the harmonics Hanami adds. Not saved with the project: it always opens Off" };
+    const char* listenHints[] = { u8"Listen Off — 평소처럼 듣기",
+                                  u8"Listen Delta — Hanami가 바꾼 부분만 듣기 (나가는 소리에서 원음을 뺀 것. Auto Gain이 올린 만큼도 들어감)",
+                                  u8"Listen Harmonics — 더해진 배음만 듣기. 저장되지 않아 프로젝트를 다시 열면 항상 Off" };
+    setHint (listenLabel, ko (u8"Listen — 바뀐 부분이나 배음만 따로 듣기 (확인용)"));
     for (int i = 0; i < 3; ++i)
     {
         auto& b = listenButtons[i];
         b.setButtonText (listenText[i]);
-        b.setTooltip (listenTips[i]);
+        setHint (b, ko (listenHints[i]));
         b.onClick = [this, i] { setListen (i); };
         addAndMakeVisible (b);
     }
     bypassButton.setClickingTogglesState (true);
-    bypassButton.setTooltip ("The input straight through, delayed by the plug-in latency (the plug-in's Bypass parameter)");
+    setHint (bypassButton, ko (u8"Bypass — 원음 그대로 듣기 (지연을 맞춰 두어 켜고 꺼도 어긋나지 않음)"));
     bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::bypass, bypassButton);
     addAndMakeVisible (bypassButton);
 
@@ -555,35 +620,43 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
         b.setButtonText (names[i]);
         b.setClickingTogglesState (false);
         b.onClick = [this, i] { setRatio (i); };
+        setHint (b, ko (u8"Ratio — 넘은 소리를 누르는 세기. 4:1 = Threshold를 4 dB 넘은 소리가 1 dB만 넘게 됩니다"));
         addAndMakeVisible (b);
     }
     ratioLabel.setText ("Ratio", juce::dontSendNotification);
     ratioLabel.setFont (uiFont (15.0f, true));
     ratioLabel.setMinimumHorizontalScale (1.0f);
     ratioLabel.setJustificationType (juce::Justification::centred);
+    setHint (ratioLabel, ratioButtons[0].getProperties()["hint"].toString());
     addAndMakeVisible (ratioLabel);
 
     autoGainButton.setClickingTogglesState (true);
-    autoGainButton.setTooltip ("Matches the output loudness (K-weighted) to the input");
+    setHint (autoGainButton, ko (u8"Auto Gain — 누른 소리를 원음과 같은 체감 크기로 맞추기. 숫자 = 맞추는 양 (꺼져 있으면 켤 때 들어갈 양)"));
+    setHint (autoGainValue, autoGainButton.getProperties()["hint"].toString());
     autoGainAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, pid::autogain, autoGainButton);
     addAndMakeVisible (autoGainButton);
     autoGainValue.setJustificationType (juce::Justification::centred);
-    autoGainValue.setFont (uiFont (14.5f));
+    autoGainValue.setFont (uiFont (15.0f, true));
     autoGainValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (autoGainValue);
 
     addAndMakeVisible (graph);
+    setHint (meters, ko (u8"IN = 들어온 크기, GR = 누른 양, OUT = 나가는 크기. 숫자와 가는 선 = 최근 1.5초에서 가장 큰 값 (dB)"));
     addAndMakeVisible (meters);
 
-    applyThemeColours();
-    theme->addChangeListener (this);
+    hintLabel.setFont (uiFont (15.5f));
+    hintLabel.setMinimumHorizontalScale (1.0f);
+    hintLabel.setText (hintFor (nullptr), juce::dontSendNotification);
+    versionLabel.setFont (uiFont (14.0f));
+    versionLabel.setMinimumHorizontalScale (1.0f);
+    versionLabel.setJustificationType (juce::Justification::centredRight);
+    versionLabel.setText (juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, juce::dontSendNotification);
+    addAndMakeVisible (hintLabel);
+    addAndMakeVisible (versionLabel);
 
-    // setResizeLimits() already sizes the window (to the minimum) and so runs resized(), which stores the size
-    // in the processor: read the saved size first, or every window would open at the minimum
-    const int savedW = proc.uiWidth, savedH = proc.uiHeight;
-    setResizable (true, true);
-    setResizeLimits (kMinWidth, kMinHeight, kMaxWidth, kMaxHeight);
-    setSize (juce::jlimit (kMinWidth, kMaxWidth, savedW), juce::jlimit (kMinHeight, kMaxHeight, savedH));
+    applyThemeColours();
+    lastScale = theme->getScale();
+    theme->addChangeListener (this);
 
     // A clicked button must not keep the keyboard: juce::Button answers Enter with another click (Bypass would
     // flip back, Undo take one more step), and the DAW may have a use of its own for the key.
@@ -603,14 +676,13 @@ HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
     startTimerHz (60);
 }
 
-HanamiAudioProcessorEditor::~HanamiAudioProcessorEditor()
+MainView::~MainView()
 {
     stopTimer();
     theme->removeChangeListener (this);
-    setLookAndFeel (nullptr);
 }
 
-void HanamiAudioProcessorEditor::setListen (int index)
+void MainView::setListen (int index)
 {
     auto* prm = proc.apvts.getParameter (pid::listen);
     prm->beginChangeGesture();
@@ -619,7 +691,7 @@ void HanamiAudioProcessorEditor::setListen (int index)
     syncButtons();
 }
 
-void HanamiAudioProcessorEditor::setRatio (int index)
+void MainView::setRatio (int index)
 {
     auto* prm = proc.apvts.getParameter (pid::ratio);
     prm->beginChangeGesture();
@@ -629,7 +701,7 @@ void HanamiAudioProcessorEditor::setRatio (int index)
 }
 
 // Everything on the buttons that follows the processor: ratio, A / B, Undo / Redo, Listen, Bypass.
-void HanamiAudioProcessorEditor::syncButtons()
+void MainView::syncButtons()
 {
     auto lit = [] (juce::Button& b, bool on)
     {
@@ -664,30 +736,40 @@ void HanamiAudioProcessorEditor::syncButtons()
     meters.setBypassed (bypassed);
 }
 
-void HanamiAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     applyTheme();
+    if (theme->getScale() != lastScale)
+    {
+        lastScale = theme->getScale();
+        if (onScaleChanged)
+            onScaleChanged (lastScale);
+    }
 }
 
-void HanamiAudioProcessorEditor::applyTheme()
+void MainView::applyTheme()
 {
     lnf.applyPalette (pal());
     applyThemeColours();
     sendLookAndFeelChange();
 }
 
-void HanamiAudioProcessorEditor::applyThemeColours()
+void MainView::applyThemeColours()
 {
     for (auto* k : knobs)
         k->applyThemeColours();
     // Bypass, and Listen while it is not Off, light up in the warning colour: what is heard is not the mix
     for (auto* b : { &bypassButton, &listenButtons[1], &listenButtons[2] })
-        b->setColour (juce::TextButton::buttonOnColourId, pal().bypassOn);
-    listenLabel.setColour (juce::Label::textColourId, pal().textDim);
+    {
+        b->setColour (juce::TextButton::buttonOnColourId, pal().warnOn);
+        b->setColour (juce::TextButton::textColourOnId, pal().warnOnText);
+    }
+    for (auto* l : { &listenLabel, &versionLabel })
+        l->setColour (juce::Label::textColourId, pal().textDim);
     autoGainValue.setColour (juce::Label::textColourId, autoGainButton.getToggleState() ? pal().accentText : pal().textDim);
 }
 
-juce::PopupMenu HanamiAudioProcessorEditor::createSettingsMenu()
+juce::PopupMenu MainView::createSettingsMenu()
 {
     const auto cur = currentTheme();
     juce::PopupMenu m;
@@ -695,22 +777,27 @@ juce::PopupMenu HanamiAudioProcessorEditor::createSettingsMenu()
     m.addSectionHeader ("Theme");
     m.addItem (1, "Sakura", true, cur == ThemeId::Sakura);
     m.addItem (2, "Dark", true, cur == ThemeId::Dark);
+    m.addSectionHeader ("UI Scale");
+    for (int i = 0; i < (int) std::size (kScales); ++i)
+        m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true, std::abs (theme->getScale() - kScales[i]) < 0.01f);
     m.addSeparator();
     m.addItem (99, juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, false, false);   // to read, not to choose
     return m;
 }
 
-void HanamiAudioProcessorEditor::settingsMenuChosen (int result)
+void MainView::settingsMenuChosen (int result)
 {
     if (result == 1)
         theme->setTheme (ThemeId::Sakura);
     else if (result == 2)
         theme->setTheme (ThemeId::Dark);
+    else if (result >= kMenuScaleBase && result < kMenuScaleBase + (int) std::size (kScales))
+        theme->setScale (kScales[result - kMenuScaleBase]);
 }
 
-void HanamiAudioProcessorEditor::showSettingsMenu (juce::Component* parentForTesting)
+void MainView::showSettingsMenu (juce::Component* parentForTesting)
 {
-    juce::Component::SafePointer<HanamiAudioProcessorEditor> safe (this);
+    juce::Component::SafePointer<MainView> safe (this);
     auto options = juce::PopupMenu::Options().withTargetComponent (&gearButton);
     if (parentForTesting != nullptr)
         options = options.withParentComponent (parentForTesting);
@@ -722,12 +809,24 @@ void HanamiAudioProcessorEditor::showSettingsMenu (juce::Component* parentForTes
                                         });
 }
 
-void HanamiAudioProcessorEditor::timerCallback()
+juce::String MainView::hintFor (juce::Component* c) const
+{
+    if (c == &graph)
+        return graph.onThreshold() ? ko (u8"노란 선 = Threshold. 위아래로 끌어서 조절, Shift = 미세하게, 더블클릭 = 기본값")
+             : pal().light         ? ko (u8"분홍 = 들어온 크기, 자주색 선 = 나간 크기, 위에서 내려오는 파란색 = 누른 양 (오른쪽 눈금)")
+                                   : ko (u8"회색 = 들어온 크기, 흰 선 = 나간 크기, 위에서 내려오는 하늘색 = 누른 양 (오른쪽 눈금)");
+    for (; c != nullptr && c != this; c = c->getParentComponent())
+        if (c->getProperties().contains ("hint"))
+            return c->getProperties()["hint"].toString();
+    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 나옵니다. 더블클릭 = 기본값, Shift + 드래그 = 미세 조절");
+}
+
+void MainView::timerCallback()
 {
     tick (juce::Time::getMillisecondCounterHiRes());
 }
 
-void HanamiAudioProcessorEditor::tick (double now)
+void MainView::tick (double now)
 {
     // Hosts hand audio over in bursts (Studio One with a large buffer: several blocks at once, then nothing for
     // tens of ms). Update the displays only when new audio arrived (meters fall by the time since the last
@@ -763,25 +862,30 @@ void HanamiAudioProcessorEditor::tick (double now)
     autoGainValue.setText (signedDbText (proc.autoGainDb.load()), juce::dontSendNotification);
     autoGainValue.setColour (juce::Label::textColourId, on ? pal().accentText : pal().textDim);
 
-    // about once a second: a theme picked in another copy of the plug-in that does not share this one's memory
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    hintLabel.setText (hintFor (under != nullptr && isParentOf (under) ? under : nullptr), juce::dontSendNotification);
+
+    // about once a second: a theme or scale picked in another copy of the plug-in that does not share this one's memory
     // (the VST3 and the Audio Unit loaded into one host) reaches this window through the settings file
     if (++ticks % 60 == 0)
         theme->syncWithFile();
 }
 
-void HanamiAudioProcessorEditor::paint (juce::Graphics& g)
+void MainView::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     g.fillAll (p.bg);
 
     g.setColour (p.bar);
     g.fillRect (headerArea);
+    g.fillRect (hintArea);
     g.setColour (p.line);
     g.drawHorizontalLine (headerArea.getBottom() - 1, 0.0f, (float) getWidth());
     g.drawHorizontalLine (compareArea.getBottom() - 1, 0.0f, (float) getWidth());
+    g.drawHorizontalLine (hintArea.getY(), 0.0f, (float) getWidth());
 
     // loose petals drifting across the header, and two resting in the bottom corners
-    const float W = (float) getWidth(), H = (float) getHeight(), hh = (float) headerArea.getHeight();
+    const float W = (float) getWidth(), H = (float) hintArea.getY(), hh = (float) headerArea.getHeight();
     struct Petal { float x, y, len, angle; };
     const Petal headerPetals[] = {
         { 0.36f, 0.30f, 11.0f, 0.5f }, { 0.43f, 0.66f, 8.0f, 2.3f }, { 0.52f, 0.24f, 13.0f, 4.1f },
@@ -810,19 +914,24 @@ void HanamiAudioProcessorEditor::paint (juce::Graphics& g)
     g.setColour (p.title);
     g.drawText ("HANAMI", juce::Rectangle<float> (52.0f, 0.0f, 200.0f, hh), juce::Justification::centredLeft);
     const float subX = 52.0f + juce::GlyphArrangement::getStringWidth (titleFont, "HANAMI") + 14.0f;
-    g.setFont (uiFont (14.0f));
+    g.setFont (uiFont (14.5f));
     g.setColour (p.textDim);
     g.drawText ("compressor", juce::Rectangle<float> (subX, 3.0f, 140.0f, hh), juce::Justification::centredLeft);
 }
 
-void HanamiAudioProcessorEditor::resized()
+void MainView::resized()
 {
-    proc.uiWidth = getWidth();
-    proc.uiHeight = getHeight();
-
     auto r = getLocalBounds();
     headerArea = r.removeFromTop (54);
-    gearButton.setBounds (headerArea.getRight() - 46, 13, 30, 28);
+    gearButton.setBounds (headerArea.getRight() - 48, 11, 32, 32);
+
+    hintArea = r.removeFromBottom (kHintHeight);
+    {
+        auto bar = hintArea.withTrimmedLeft (11).withTrimmedRight (26);   // the corner that resizes the window is on the right
+        const int versionW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (versionLabel.getFont(), versionLabel.getText())) + 14;
+        versionLabel.setBounds (bar.removeFromRight (versionW));
+        hintLabel.setBounds (bar);
+    }
 
     // compare row: A / B, copy, Undo / Redo, Listen on the left, Bypass on the right. Every button is as wide
     // as its text needs at the 16 px button font.
@@ -844,12 +953,12 @@ void HanamiAudioProcessorEditor::resized()
             place (listenButtons[i], widthFor (listenNames()[i]), 4);
     }
 
-    r.reduce (16, 12);
-    auto top = r.removeFromTop (juce::roundToInt ((float) r.getHeight() * 0.52f));
-    meters.setBounds (top.removeFromRight (juce::jlimit (150, 220, r.getWidth() / 5)));
+    r = r.withTrimmedLeft (16).withTrimmedRight (16).withTrimmedTop (12).withTrimmedBottom (6);
+    auto top = r.removeFromTop (juce::roundToInt ((float) r.getHeight() * 0.55f));
+    meters.setBounds (top.removeFromRight (juce::jlimit (164, 230, r.getWidth() / 5)));
     top.removeFromRight (12);
     graph.setBounds (top);
-    r.removeFromTop (14);
+    r.removeFromTop (8);
 
     auto bottom = r;
     auto ratioCol = bottom.removeFromRight (164);
@@ -871,4 +980,54 @@ void HanamiAudioProcessorEditor::resized()
     ratioCol.removeFromTop (10);
     autoGainButton.setBounds (ratioCol.removeFromTop (32).reduced (3, 0));
     autoGainValue.setBounds (ratioCol.removeFromTop (24));
+}
+
+//==============================================================================
+HanamiAudioProcessorEditor::HanamiAudioProcessorEditor (HanamiAudioProcessor& p)
+    : AudioProcessorEditor (p), proc (p), view (p, lnf)
+{
+    setLookAndFeel (&lnf);
+    addAndMakeVisible (view);
+    view.onScaleChanged = [this] (float s) { applyScale (s); };
+    // read before setResizable() and setResizeLimits(): they size the window and so run resized(), which stores the size
+    const int savedW = proc.uiWidth, savedH = proc.uiHeight;
+    setResizable (true, true);
+    proc.uiWidth = savedW;
+    proc.uiHeight = savedH;
+    applyScale (theme->getScale());
+}
+
+HanamiAudioProcessorEditor::~HanamiAudioProcessorEditor()
+{
+    juce::PopupMenu::dismissAllActiveMenus();      // an open gear menu is drawn with lnf
+    view.onScaleChanged = nullptr;
+    setLookAndFeel (nullptr);
+}
+
+void HanamiAudioProcessorEditor::applyScale (float s)
+{
+    const int w = juce::jlimit (kMinWidth, kMaxWidth, proc.uiWidth), h = juce::jlimit (kMinHeight, kMaxHeight, proc.uiHeight);
+    scale = s;
+    view.setTransform (juce::AffineTransform::scale (scale));
+    setResizeLimits (juce::roundToInt ((float) kMinWidth * scale), juce::roundToInt ((float) kMinHeight * scale),
+                     juce::roundToInt ((float) kMaxWidth * scale), juce::roundToInt ((float) kMaxHeight * scale));
+    proc.uiWidth = w;       // (setResizeLimits() has run resized(), see above)
+    proc.uiHeight = h;
+    setSize (juce::roundToInt ((float) w * scale), juce::roundToInt ((float) h * scale));
+    resized();
+}
+
+void HanamiAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().bg); }
+
+void HanamiAudioProcessorEditor::resized()
+{
+    // back to unscaled pixels; a size the window has only because of the rounding of the scale stays what it was, or a
+    // project would grow or shrink by a pixel each time it is opened at another scale
+    auto unscaled = [this] (int pixels, int now)
+    {
+        return juce::roundToInt ((float) now * scale) == pixels ? now : (int) std::ceil ((float) pixels / scale - 0.001f);
+    };
+    proc.uiWidth = unscaled (getWidth(), proc.uiWidth);
+    proc.uiHeight = unscaled (getHeight(), proc.uiHeight);
+    view.setBounds (0, 0, proc.uiWidth, proc.uiHeight);
 }

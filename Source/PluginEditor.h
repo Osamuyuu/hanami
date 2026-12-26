@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -70,7 +71,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
-/** Settings (gear) button: opens the theme menu. */
+/** Settings (gear) button: opens the menu with theme, UI scale and version. */
 class GearButton : public juce::Button
 {
 public:
@@ -78,8 +79,8 @@ public:
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
-/** Scrolling history: input level (filled), output level (line), gain reduction hanging from the top,
-    and the threshold line, which can be dragged. */
+/** Scrolling history: input level (filled), output level (line), gain reduction hanging from the top (with a scale of
+    its own on the right), and the threshold line, which can be dragged. */
 class GraphView : public juce::Component
 {
 public:
@@ -88,6 +89,7 @@ public:
 
     void push (float inDb, float outDb, float grDb);
     void setBypassed (bool);
+    bool onThreshold() const noexcept { return hoverThresh || dragging; }   // the mouse is on the line, or holds it
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -102,10 +104,12 @@ public:
     juce::Rectangle<float> testPlot() const { return plot; }
     juce::Rectangle<float> testThreshBox() const { return threshBox; }
     float testLatestIn() const { return inH[(size_t) ((head - 1 + kHistory) % kHistory)]; }
+    float testYForGr (float db) const { return yForGr (db); }
 
 private:
     float yForDb (float db) const;
     float dbForY (float y) const;
+    float yForGr (float db) const;
     bool nearThreshold (juce::Point<float>) const;
 
     static constexpr int kHistory = 360;   // 6 s at 60 frames per second
@@ -120,7 +124,8 @@ private:
     float dragDb = 0.0f, dragY = 0.0f;   // the value being dragged (unsnapped) and the last mouse position
 };
 
-/** IN (L/R), GR, OUT (L/R) meters. */
+/** IN (L/R), GR, OUT (L/R) meters. The number above each is the highest value of the last 1.5 s, and so is the thin
+    mark on the bar; the gain reduction is shown as a number here only, in the largest type of the display. */
 class MeterView : public juce::Component
 {
 public:
@@ -130,24 +135,28 @@ public:
     float testIn (int c) const noexcept { return in[c]; }   // UI test
     float getGr() const noexcept { return gr; }
     float testGr() const noexcept { return gr; }
+    juce::Rectangle<float> testBar (int col) const { return bars[col]; }   // IN left, GR, OUT left, as painted last
+    float testHold (int col) const noexcept { return col == 0 ? inHold : col == 1 ? grHold : outHold; }
 
 private:
     float in[2] { -100.0f, -100.0f }, out[2] { -100.0f, -100.0f }, gr = 0.0f;
     float inHold = -100.0f, outHold = -100.0f, grHold = 0.0f;
     double holdUntil[3] {};
+    juce::Rectangle<float> bars[3];
     bool stereo = true, bypassed = false;
 };
 
 /** "+0.0 dB" style text; a value that rounds to zero never shows a minus sign. */
 juce::String signedDbText (float db);
 
-class HanamiAudioProcessorEditor : public juce::AudioProcessorEditor,
-                                   private juce::Timer,
-                                   private juce::ChangeListener
+/** Everything inside the plug-in window. The editor (below) scales it as a whole for the UI Scale setting. */
+class MainView : public juce::Component,
+                 private juce::Timer,
+                 private juce::ChangeListener
 {
 public:
-    explicit HanamiAudioProcessorEditor (HanamiAudioProcessor&);
-    ~HanamiAudioProcessorEditor() override;
+    MainView (HanamiAudioProcessor&, hanami::HanamiLookAndFeel&);
+    ~MainView() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -159,7 +168,10 @@ public:
     // screen: the menu is then that component's child, and nothing is shown on the desktop.
     void showSettingsMenu (juce::Component* parentForTesting = nullptr);
 
-    static constexpr int kMinWidth = 820, kMinHeight = 556, kMaxWidth = 1600, kMaxHeight = 1036;
+    /** What the bar at the bottom says about a component of this window (nullptr: the mouse is nowhere). */
+    juce::String hintFor (juce::Component*) const;
+
+    std::function<void (float)> onScaleChanged;
 
     // test hooks
     GraphView& getGraph() noexcept { return graph; }
@@ -179,7 +191,9 @@ public:
     juce::TextButton& getListenButton (int i) noexcept { return listenButtons[i]; }
     juce::TextButton& getBypassButton() noexcept { return bypassButton; }
     juce::Label& getListenLabel() noexcept { return listenLabel; }
-    juce::TooltipWindow& getTooltipWindow() noexcept { return tooltips; }
+    GearButton& getGearButton() noexcept { return gearButton; }
+    juce::Label& getHintLabel() noexcept { return hintLabel; }
+    juce::Label& getVersionLabel() noexcept { return versionLabel; }
     /** The UI test drives the displays itself, with its own clock, instead of the 60 Hz timer (no waiting, and
         nothing depends on how fast the machine is). */
     void useManualClockForTesting() { stopTimer(); }
@@ -195,8 +209,8 @@ private:
     void syncButtons();
 
     HanamiAudioProcessor& proc;
-    juce::SharedResourcePointer<hanami::ThemeManager> theme;   // before lnf: loads the saved theme first
-    hanami::HanamiLookAndFeel lnf;
+    hanami::HanamiLookAndFeel& lnf;
+    juce::SharedResourcePointer<hanami::ThemeManager> theme;
 
     GearButton gearButton;
     HanamiKnob threshKnob, kneeKnob, attackKnob, releaseKnob, harmKnob, mixKnob, gainKnob;
@@ -217,12 +231,39 @@ private:
 
     GraphView graph;
     MeterView meters;
-    juce::TooltipWindow tooltips { this, 600 };
-    juce::Rectangle<int> headerArea;
+    juce::Label hintLabel, versionLabel;                        // the bar at the bottom
+    juce::Rectangle<int> headerArea, hintArea;
+    float lastScale = 1.0f;
     int ticks = 0;
     double lastUpdateMs = 0.0, lastFreshMs = 0.0;
     juce::uint32 lastBlocks = 0;
     float lastIn = -120.0f, lastOut = -120.0f, lastGr = 0.0f;   // repeated on the graph between audio bursts
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainView)
+};
+
+/** The plug-in window: holds the view and scales it. The window size is kept in unscaled pixels, so a project opens at
+    its size whatever the scale. */
+class HanamiAudioProcessorEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit HanamiAudioProcessorEditor (HanamiAudioProcessor&);
+    ~HanamiAudioProcessorEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    MainView& getView() noexcept { return view; }
+
+    static constexpr int kMinWidth = 820, kMinHeight = 556, kMaxWidth = 1600, kMaxHeight = 1036;   // at 100 %
+
+private:
+    void applyScale (float);
+
+    HanamiAudioProcessor& proc;
+    juce::SharedResourcePointer<hanami::ThemeManager> theme;   // before lnf: loads the saved theme first
+    hanami::HanamiLookAndFeel lnf;
+    MainView view;
+    float scale = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HanamiAudioProcessorEditor)
 };

@@ -1,6 +1,6 @@
 // Renders the real Hanami editor (same sources as the plug-in) to PNG while feeding audio, and runs
 // interaction tests on it, so the GUI can be checked without a DAW.
-// The displays are driven with a simulated clock (HanamiAudioProcessorEditor::tick), not the 60 Hz timer, the
+// The displays are driven with a simulated clock (MainView::tick), not the 60 Hz timer, the
 // processor's own millisecond clock (Undo steps, a reset() during the fade to Bypass) is replaced by fakeMs below
 // wherever a check depends on it, and mouse-wheel events carry made-up times: no check depends on the wall clock
 // or on how fast the machine is.
@@ -103,6 +103,12 @@ static void closeEditor (AudioProcessor& p, std::unique_ptr<AudioProcessorEditor
     if (ed != nullptr)
         p.editorBeingDeleted (ed.get());
     ed.reset();
+}
+
+// what the window holds (the editor itself only scales it)
+static MainView* viewOf (const std::unique_ptr<AudioProcessorEditor>& ed)
+{
+    return &dynamic_cast<HanamiAudioProcessorEditor&> (*ed).getView();
 }
 
 struct GestureCounter : AudioProcessorParameter::Listener
@@ -426,7 +432,7 @@ int main (int argc, char* argv[])
 
     std::unique_ptr<AudioProcessorEditor> ed (proc->createEditorIfNeeded());
     check ("a new window opens at 920 x 596", (float) (ed->getWidth() * 1000 + ed->getHeight()), 920596.0f, 0.0f);
-    auto* hed = dynamic_cast<HanamiAudioProcessorEditor*> (ed.get());
+    auto* hed = viewOf (ed);
     hed->useManualClockForTesting();
 
     // simulated clock: one editor tick per 1/60 s of audio
@@ -540,7 +546,7 @@ int main (int argc, char* argv[])
     hed->getHarmKnob().getSlider().setValue (100.0, sendNotificationSync);
     {
         int knobs = 0;
-        for (auto* ch : ed->getChildren())
+        for (auto* ch : hed->getChildren())
             knobs += dynamic_cast<HanamiKnob*> (ch) != nullptr ? 1 : 0;
         check ("seven knobs (Threshold, Knee, Attack, Release, Harmonics, Mix, Gain)", (float) knobs, 7.0f, 0.0f);
     }
@@ -958,12 +964,16 @@ int main (int argc, char* argv[])
         runAudio (2.0);
         // a point just inside the top of the GR meter bar: the gain-reduction colour, fainter while bypassed
         auto& mv = hed->getMeters();
-        auto grPixel = [&] { return mv.createComponentSnapshot (mv.getLocalBounds(), true, 1.0f).getPixelAt (mv.getWidth() / 2, 36); };
-        check1 ("GR meter bar is drawn in the gain-reduction colour", mv.getGr() > 3.0f && sameColour (grPixel(), hanami::pal().gr));
+        auto grPixel = [&]
+        {
+            const auto img = mv.createComponentSnapshot (mv.getLocalBounds(), true, 1.0f);
+            return img.getPixelAt (roundToInt (mv.testBar (1).getCentreX()), roundToInt (mv.testBar (1).getY()) + 5);
+        };
+        check1 ("GR meter bar is drawn in the gain-reduction colour", mv.getGr() > 3.0f && sameColour (grPixel(), hanami::pal().grBar));
         press (hed->getBypassButton());
         check ("Bypass button switches the parameter on", get ("bypass"), 1.0f, 0.0f);
         ticks (1);
-        check1 ("bypassed: the GR meter bar is drawn fainter", mv.getGr() > 3.0f && ! sameColour (grPixel(), hanami::pal().gr));
+        check1 ("bypassed: the GR meter bar is drawn in grey", mv.getGr() > 3.0f && sameColour (grPixel(), hanami::pal().grOff));
         check1 ("bypassed: the button is lit", hed->getBypassButton().getToggleState());
         savePng (*ed, File (prefix + "_sakura_bypass.png"));
         press (hed->getBypassButton());
@@ -1200,33 +1210,35 @@ int main (int argc, char* argv[])
         check ("parameters that report their unit twice (value text and unit label):" + which, (float) twice, 0.0f, 0.0f);
     }
 
-    // ---------------------------------------------------------------- tooltips, menu
-    say ("tooltips / menu:");
+    // ---------------------------------------------------------------- hints, menu
+    say ("hints / menu:");
     {
-        int tipWindows = 0;
-        for (auto* c : ed->getChildren())
-            tipWindows += dynamic_cast<TooltipWindow*> (c) != nullptr ? 1 : 0;
-        check ("the editor has a tooltip window", (float) tipWindows, 1.0f, 0.0f);
-        Array<Component*> withTips { &hed->getAutoGainButton(), &hed->getSlotButton (0), &hed->getSlotButton (1), &hed->getCopyButton(),
-                                     &hed->getUndoButton(), &hed->getRedoButton(), &hed->getListenButton (0), &hed->getListenButton (1),
-                                     &hed->getListenButton (2), &hed->getBypassButton(), &hed->getHarmKnob().getSlider() };
-        // The text is read from each component's TooltipClient. TooltipWindow::getTipFor() is not used: it returns
-        // an empty string whenever the process is not the foreground app (JUCE 9 WindowingHelpers), which is the
-        // case for this test on the macOS CI runner.
-        const auto tipOf = [] (Component& c)
+        // whatever the mouse is over has a sentence of its own in the bar at the bottom
+        int without = 0, controls = 0;
+        String which;
+        for (auto* c : hed->getChildren())
         {
-            auto* client = dynamic_cast<TooltipClient*> (&c);
-            return client != nullptr ? client->getTooltip() : String();
-        };
-        int missing = 0;
-        for (auto* c : withTips)
-            missing += tipOf (*c).isEmpty() ? 1 : 0;
-        check ("Auto Gain, compare-row buttons and the Harmonics knob have a tooltip (missing)", (float) missing, 0.0f, 0.0f);
-        hed->getTooltipWindow().displayTip ({ ed->getScreenX() + 300, ed->getScreenY() + 60 }, tipOf (hed->getListenButton (1)));
-        check1 ("a displayed tooltip is drawn in the theme's colours",
-                sameColour (hed->getTooltipWindow().findColour (TooltipWindow::backgroundColourId), hanami::pal().popupBg));
-        savePng (*ed, File (prefix + "_sakura_tooltip.png"));
-        hed->getTooltipWindow().hideTip();
+            if (! c->isVisible() || c == &hed->getHintLabel() || c == &hed->getVersionLabel())
+                continue;
+            ++controls;
+            if (hed->hintFor (c) == hed->hintFor (nullptr) || hed->hintFor (c).isEmpty())
+            {
+                ++without;
+                which << " " << c->getName();
+            }
+        }
+        check ("everything in the window has a hint of its own (without:" + which + ", of " + String (controls) + ")", (float) without, 0.0f, 0.0f);
+        checkText ("a part of a control shows the control's hint", hed->hintFor (&hed->getKneeKnob().getValueLabel()), hed->hintFor (&hed->getKneeKnob()));
+        check1 ("with the mouse nowhere the bar shows a sentence too", hed->hintFor (nullptr).isNotEmpty() && hed->getHintLabel().getText() == hed->hintFor (nullptr));
+        {
+            auto& gv = hed->getGraph();
+            const auto away = hed->hintFor (&gv);
+            const Point<float> on { gv.testPlot().getCentreX(), gv.testYForDb (get ("thresh")) };
+            gv.mouseMove (mouse (gv, on, on, false));
+            check1 ("the threshold line has a hint of its own in the graph", hed->hintFor (&gv) != away && hed->hintFor (&gv).contains ("Threshold"));
+            gv.mouseExit (mouse (gv, on, on, false));
+            checkText ("  ... until the mouse leaves it", hed->hintFor (&gv), away);
+        }
 
         // The gear menu is not a child of the editor: it must come up with the plug-in's colours, not JUCE's.
         // Opened the way the gear button does it, the menu (and its shadow) would be real windows on the desktop
@@ -1276,14 +1288,14 @@ int main (int argc, char* argv[])
         setP ("knee", 6.0f);
         setP ("thresh", -30.0f);
         ed.reset (proc->createEditorIfNeeded());
-        hed = dynamic_cast<HanamiAudioProcessorEditor*> (ed.get());
+        hed = viewOf (ed);
         hed->useManualClockForTesting();
     }
 
     // A clicked button must not keep the keyboard: juce::Button answers Enter with another click.
     {
         int buttons = 0, wanting = 0;
-        for (auto* c : ed->getChildren())
+        for (auto* c : hed->getChildren())
             if (auto* b = dynamic_cast<Button*> (c))
             {
                 ++buttons;
@@ -1319,7 +1331,7 @@ int main (int argc, char* argv[])
         tone (0.9f, 1.0);
         tone (0.01f, 0.5);
         std::unique_ptr<AudioProcessorEditor> e2 (p.createEditorIfNeeded());
-        auto* h2 = dynamic_cast<HanamiAudioProcessorEditor*> (e2.get());
+        auto* h2 = viewOf (e2);
         h2->useManualClockForTesting();
         h2->tick (1000.0);
         check1 ("opened after loud audio, nothing new yet: IN meter and graph at the floor (" + String (h2->getMeters().testIn (0), 1) + " / "
@@ -1511,8 +1523,8 @@ int main (int argc, char* argv[])
             const auto& item = it.getItem();
             s << (item.isSeparator ? "-" : item.isSectionHeader ? "#" : item.isEnabled ? "" : "(off)") << item.text << (item.isTicked ? "*" : "") << "|";
         }
-        checkText ("menu: Theme / Sakura (ticked) / Dark, then the version, which cannot be chosen", s,
-                   "#Theme|Sakura*|Dark|-|(off)Hanami " JucePlugin_VersionString "|");
+        checkText ("menu: Theme / Sakura (ticked) / Dark, UI Scale (100 % ticked), then the version, which cannot be chosen", s,
+                   "#Theme|Sakura*|Dark|#UI Scale|75 %|100 %*|125 %|150 %|200 %|-|(off)Hanami " JucePlugin_VersionString "|");
     }
     hed->settingsMenuChosen (2);
     check1 ("Dark applied", drawnIn (*ed, hanami::ThemeId::Dark));
@@ -1533,7 +1545,7 @@ int main (int argc, char* argv[])
     closeEditor (*proc, ed);
     ed.reset (proc->createEditorIfNeeded());
     ed->setSize (920, 596);
-    hed = dynamic_cast<HanamiAudioProcessorEditor*> (ed.get());
+    hed = viewOf (ed);
     hed->useManualClockForTesting();
     check1 ("reopened window comes up Dark", hanami::currentTheme() == hanami::ThemeId::Dark && drawnIn (*ed, hanami::ThemeId::Dark));
     hed->settingsMenuChosen (1);
@@ -1762,7 +1774,7 @@ int main (int argc, char* argv[])
     }
 
     check ("pictures that could not be written", (float) picturesNotWritten, 0.0f, 0.0f);
-    // nothing this test opened (editors, tooltip, menu, value boxes) may be a window on the desktop of whoever runs it
+    // nothing this test opened (editors, menu, value boxes) may be a window on the desktop of whoever runs it
     check ("no window left on the desktop at the end (count)", (float) Desktop::getInstance().getNumComponents(), 0.0f, 0.0f);
 
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");

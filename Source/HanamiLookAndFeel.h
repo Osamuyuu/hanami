@@ -22,6 +22,9 @@ inline juce::Font uiFont (float height, bool bold = false)
     return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
 }
 
+/** Korean text (the source files are UTF-8 without a BOM). */
+inline juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
+
 /** Five-petal cherry blossom (each petal notched at the tip), centred on (cx, cy). */
 juce::Path makeBlossom (float cx, float cy, float radius, float rotation = 0.0f);
 
@@ -44,8 +47,9 @@ public:
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
     juce::Font getLabelFont (juce::Label&) override;
     juce::Font getPopupMenuFont() override;
-    juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea) override;
-    void drawTooltip (juce::Graphics&, const juce::String& text, int width, int height) override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
+                            bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText,
+                            const juce::Drawable* icon, const juce::Colour* textColour) override;
 };
 
 } // namespace hanami

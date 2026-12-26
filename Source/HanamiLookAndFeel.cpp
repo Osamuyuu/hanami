@@ -53,7 +53,7 @@ void HanamiLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::PopupMenu::highlightedTextColourId, p.popupHighlightText);
     setColour (juce::TextEditor::backgroundColourId, p.editorBg);
     setColour (juce::TextEditor::textColourId, p.text);
-    setColour (juce::TextEditor::outlineColourId, p.line);
+    setColour (juce::TextEditor::outlineColourId, p.outline);
     setColour (juce::TextEditor::focusedOutlineColourId, p.accent);
     setColour (juce::TextEditor::highlightColourId, p.accent.withAlpha (0.3f));
     setColour (juce::TextEditor::highlightedTextColourId, p.text);
@@ -64,9 +64,6 @@ void HanamiLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::Slider::thumbColourId, p.accent);
     setColour (juce::Slider::trackColourId, p.accent);
     setColour (juce::Slider::backgroundColourId, p.knobTrack);
-    setColour (juce::TooltipWindow::backgroundColourId, p.popupBg);
-    setColour (juce::TooltipWindow::textColourId, p.text);
-    setColour (juce::TooltipWindow::outlineColourId, p.line);
 }
 
 void HanamiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
@@ -109,7 +106,7 @@ void HanamiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
         g.drawEllipse (cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.0f);
 
         juce::Path pointer;
-        const float pw = juce::jlimit (2.5f, 4.0f, bodyR * 0.09f);
+        const float pw = juce::jlimit (3.5f, 6.0f, bodyR * 0.10f);
         pointer.addRoundedRectangle (-pw * 0.5f, -bodyR + 4.0f, pw, bodyR * 0.42f, pw * 0.5f);
         g.setColour (p.knobPointer);
         g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (cx, cy));
@@ -133,10 +130,14 @@ void HanamiLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
         else if (over)  c = c.brighter (0.07f);
     }
     const float corner = juce::jmin (r.getHeight() * 0.5f, 10.0f);   // pill shaped
+    // two halves of one button (Simple | Full): round corners at the outer ends only
+    const bool left = ! b.isConnectedOnLeft(), right = ! b.isConnectedOnRight();
+    juce::Path shape;
+    shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), corner, corner, left, right, left, right);
     g.setColour (c);
-    g.fillRoundedRectangle (r, corner);
-    g.setColour (p.line);
-    g.drawRoundedRectangle (r, corner, 1.0f);
+    g.fillPath (shape);
+    g.setColour (b.getToggleState() ? p.buttonOnLine : p.outline);
+    g.strokePath (shape, juce::PathStrokeType (1.0f));
 }
 
 // JUCE squeezes button text sideways (down to 70 %) when it thinks it might not fit; draw it at its true width
@@ -144,7 +145,7 @@ void HanamiLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, 
 {
     g.setFont (getTextButtonFont (b, b.getHeight()));
     g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
-                  .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+                  .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.62f));
     g.drawText (b.getButtonText(), b.getLocalBounds().reduced (4, 0), juce::Justification::centred, false);
 }
 
@@ -152,38 +153,14 @@ juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { ret
 juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
 
-// Tooltips in the plug-in's own font at 15 px (JUCE's are 13 px), wrapped at 420 px.
-namespace
+// JUCE writes a line that cannot be chosen (the version) at half strength: too faint to read. Here it is dimmed text.
+void HanamiLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive,
+                                           bool isHighlighted, bool isTicked, bool hasSubMenu, const juce::String& text,
+                                           const juce::String& shortcutKeyText, const juce::Drawable* icon, const juce::Colour* textColour)
 {
-    juce::TextLayout tooltipLayout (const juce::String& text, juce::Colour colour)
-    {
-        juce::AttributedString s;
-        s.setJustification (juce::Justification::centredLeft);
-        s.append (text, uiFont (15.0f), colour);
-        juce::TextLayout layout;
-        layout.createLayout (s, 420.0f);
-        return layout;
-    }
-}
-
-juce::Rectangle<int> HanamiLookAndFeel::getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos,
-                                                          juce::Rectangle<int> parentArea)
-{
-    const auto layout = tooltipLayout (tipText, juce::Colours::black);
-    const int w = (int) std::ceil (layout.getWidth()) + 20, h = (int) std::ceil (layout.getHeight()) + 12;
-    return juce::Rectangle<int> (screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12) : screenPos.x + 24,
-                                 screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6) : screenPos.y + 6, w, h)
-        .constrainedWithin (parentArea);
-}
-
-void HanamiLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height)
-{
-    const auto r = juce::Rectangle<float> ((float) width, (float) height).reduced (0.5f);
-    g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
-    g.fillRoundedRectangle (r, 5.0f);
-    g.setColour (findColour (juce::TooltipWindow::outlineColourId));
-    g.drawRoundedRectangle (r, 5.0f, 1.0f);
-    tooltipLayout (text, findColour (juce::TooltipWindow::textColourId)).draw (g, r.reduced (10.0f, 6.0f));
+    const auto dim = pal().textDim;
+    LookAndFeel_V4::drawPopupMenuItem (g, area, isSeparator, true, isHighlighted && isActive, isTicked, hasSubMenu, text,
+                                       shortcutKeyText, icon, isActive ? textColour : &dim);
 }
 
 } // namespace hanami
