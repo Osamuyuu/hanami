@@ -1,16 +1,34 @@
 # Hanami — compressor whose harmonics follow the gain reduction (VST3 / AU)
 
-![Hanami](docs/screenshot.png)
-![Hanami, Dark theme](docs/screenshot_dark.png)
-![Hanami: slot B, Harmonics at 150 %, Listen on Delta](docs/screenshot_compare.png)
+큰 소리를 눌러 고르게 만들고, 누른 만큼만 배음을 더하는 컴프레서입니다.
 
-**Hanami** is a feed-forward compressor that adds 2nd to 5th harmonics in proportion to how hard it is
-compressing. At 12 dB of gain reduction a sine gets 5 % 2nd, 3 % 3rd, 2 % 4th and 0.5 % 5th harmonic
-(relative to the fundamental); the amounts scale with the gain reduction and stop growing at 20 dB.
-No compression, no harmonics.
+![Hanami, Simple](docs/screenshot_simple.png)
+![Hanami, Simple, Dark 테마](docs/screenshot_simple_dark.png)
 
-- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
-- Built with [JUCE](https://juce.com) 9 · 4x oversampling, latency 60 samples (host-compensated)
+## 한눈에 보기
+
+| 컨트롤 | 하는 일 | 언제 돌리나 |
+|---|---|---|
+| **Threshold** | 이 크기를 넘는 소리부터 누릅니다. 그래프의 가로 선을 끌어도 됩니다 | 맨 먼저. 낮출수록 많이 눌립니다 |
+| **Ratio** | 넘은 소리를 누르는 세기 | 아직 들쭉날쭉하면 8:1 쪽, 답답하면 2:1 쪽 |
+| **Harmonics** | 누른 만큼 더해지는 배음의 양 | 소리를 진하게 하려면 올리고, 배음 없이 누르기만 하려면 0 % |
+| **Mix** | 누른 소리와 원음을 섞는 비율 | 세게 눌러서 납작해졌을 때 내립니다 |
+| **Gain** | 마지막에 나가는 크기 | 다음 단계로 넘길 크기를 맞출 때 |
+| **Auto Gain** | 누른 소리를 원음과 같은 체감 크기로 맞춥니다 | 누르기 전과 비교할 때 |
+
+오른쪽 큰 파란 숫자가 **지금 누르고 있는 양**입니다 (최근 1.5초 중 가장 큰 값, dB). 0.0이면 아무것도 누르지 않는 상태입니다.
+
+오른쪽 위 **Simple | Full**로 화면을 바꿉니다. Simple은 위의 여섯 개만 크게, Full은 Knee · Attack · Release · Listen · A / B까지
+모두 보여 줍니다. 화면만 바뀌고 소리와 설정은 그대로입니다. Full에서 바꾼 설정이 소리에 걸려 있으면 `Full (2)`처럼 개수가 나오고,
+그 위에 마우스를 올리면 맨 아래 줄에 무엇인지 적힙니다. 톱니바퀴에서 테마(Sakura / Dark)와 화면 배율(UI Scale 75 ~ 200 %)을 고릅니다.
+
+## 이렇게 쓰세요
+
+1. 소리를 틀어 놓고 **Threshold**를 내립니다. 큰 소리가 날 때 파란 숫자가 −3 ~ −6 dB쯤 나오는 자리에서 시작해 보세요.
+2. **Ratio**로 누르는 세기를, **Harmonics**로 배음의 양을 고릅니다.
+3. **Auto Gain**을 켜고 **Bypass**를 켰다 껐다 하며 비교합니다. 크기가 비슷해지니 소리가 어떻게 달라졌는지만 들을 수 있습니다. 너무 눌린 것 같으면 **Mix**를 내립니다.
+
+노브 더블클릭 = 기본값, Shift + 드래그 = 미세 조절, 숫자 칸 더블클릭 = 직접 입력. 컨트롤 위에 마우스를 올리면 맨 아래 줄에 설명이 나옵니다.
 
 ## 다운로드 / Download
 
@@ -35,6 +53,20 @@ rm -rf ~/Library/Audio/Plug-Ins/VST3/Hanami.vst3 ~/Library/Audio/Plug-Ins/Compon
 (`C:\Program Files\Common Files\VST3`). 제거는 `제거.bat`. Close the DAW first: a plug-in file that is in use cannot be replaced,
 and the installer says so.
 
+## Full view
+
+![Hanami, Full](docs/screenshot.png)
+![Hanami, Full, Dark theme](docs/screenshot_dark.png)
+![Hanami, Full: slot B, Harmonics at 150 %, Listen on Delta](docs/screenshot_compare.png)
+
+**Hanami** is a feed-forward compressor that adds 2nd to 5th harmonics in proportion to how hard it is
+compressing. At 12 dB of gain reduction a sine gets 5 % 2nd, 3 % 3rd, 2 % 4th and 0.5 % 5th harmonic
+(relative to the fundamental); the amounts scale with the gain reduction and stop growing at 20 dB.
+No compression, no harmonics.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal)
+- Built with [JUCE](https://juce.com) 9 · 4x oversampling, latency 60 samples (host-compensated)
+
 ## 기능 / Features
 
 | | |
@@ -50,9 +82,14 @@ and the installer says so.
 | A / B | two sets of settings to switch between, *Copy to B / A*; both are saved with the project. Bypass and Listen are not part of a slot |
 | Undo / Redo | one step (up to 100) for each knob move, Ratio or Auto Gain click, typed value, threshold drag and A / B switch. Moves of the same control less than 0.4 s apart count as one step (a run of mouse-wheel notches, two Ratio buttons one straight after the other). A step sets back the control it was about and nothing else, whatever the host has moved meanwhile; an A / B step sets them all. Bypass, Listen and automation played by the host are not recorded |
 | Listen | Off / Delta (output minus input: what the plug-in changes) / Harmonics (only the generated harmonics). For checking by ear: never saved, a project always opens with it Off |
-| Bypass | button in the editor for the plug-in's bypass parameter (latency-compensated); while it is on, the gain reduction is drawn faintly |
-| Display | history of input level, output level and gain reduction (sky blue); IN · GR · OUT meters |
-| Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button; remembered per computer. The last line of that menu is the version that is running |
+| Bypass | button in the editor for the plug-in's bypass parameter (latency-compensated); while it is on, the gain reduction is drawn in grey |
+| Display | the last 6 s of input level, output level and gain reduction (blue, hanging from the top edge, with a scale of its own at the right); IN · GR · OUT meters. The number above a meter and the thin mark on its bar are the highest value of the last 1.5 s; a level above 0 dBFS is written white on red |
+| Simple / Full | the switch beside the gear: the six controls of the table at the top, large and with captions in Korean, or everything. It changes the window only, never the sound, the settings or the project. In Simple the button reads `Full (2)` when Knee, Attack, Release or Listen are not at their defaults and have an effect just now (not while bypassed; the first three not at Mix 0 %), and the bar at the bottom lists them while the mouse is on it; a Listen mode is marked in the header as well, one click on the mark ends it |
+| Hints | the bar at the bottom explains in Korean what the mouse is over |
+| UI Scale | 75 / 100 / 125 / 150 / 200 %, from the gear button, for every window; the size saved with a project does not depend on it |
+| Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button. The last line of that menu is the version that is running |
+
+Theme, UI Scale and Simple / Full belong to the computer, not to the project; every open window follows.
 
 ## How it works
 
@@ -104,14 +141,37 @@ while the audio runs and after it has stopped, on both sides of the half-second 
 blocks of 512 and of 32768 samples, and after an earlier reset with no audio since), renders the editor and runs
 the interaction tests on a simulated clock (knobs, buttons, threshold line, Undo / Redo including the 0.4 s limit and
 a host that moves parameters meanwhile, A / B and telling the host about it, Listen, Bypass, value boxes ended with
-Enter, Esc and a click elsewhere, keyboard focus, tooltips, menu, displays when the window opens, layout at the smallest
-and largest window, state, parameter values that are not numbers) without putting a window on the desktop;
+Enter, Esc and a click elsewhere, keyboard focus, hints, menu, displays when the window opens, layout at the smallest
+and largest window, state, parameter values that are not numbers) without putting a window on the desktop. It operates the
+two views (the switch, also while a value is typed or a knob is held; every control of Simple; the count on `Full`; UI Scale)
+and measures them on the picture: the height of every text and its contrast against what is behind it, the traces, meters
+and knobs against their background, and at six window sizes and five scales that no text is cut off, shortened or covered;
 `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a temp folder. CI runs
 the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI test on both and the
 installer test on Windows; a failure in any of them stops the release. The macOS build is checked for both
 architectures, but the runner is an Intel Mac: the tests run its x86_64 half only. The VST3 measurements on both platforms
 download the published 1.1.1 build and pass it as the fourth argument. For the Audio Unit, `HanamiHost` resets the
 plug-in with `AudioUnitReset`, because JUCE's Audio Unit hosting does not pass `reset()` on to the plug-in.
+
+## Changes in 1.3.0
+
+New:
+
+- Two views, switched beside the gear: Simple (the default) shows the graph, the meters and the six controls one turns every
+  time, large and with captions; Full shows everything, arranged as before. The choice is kept per computer.
+- UI Scale 75 – 200 % in the gear menu.
+- A bar at the bottom explains in Korean what the mouse is over. It replaces the English tooltips.
+- Easier to read, measured on the picture of the window: the smallest text went from 12.5 to 13.5 px (14 px in Simple), the
+  lowest contrast of a text from 3.1 : 1 (Sakura) to 4.8 : 1, and the threshold line, the traces, the meter bars and the
+  knobs, some of them at 1.2 : 1 before, all have 3 : 1 or more in both themes.
+- The gain reduction is written once. The graph used to show the value of that moment and the meter the highest of the last
+  1.5 s, two different numbers side by side. The meter's stays, large; its place in the graph no longer covers the newest second.
+
+Fixed (reproduced on 1.2.1):
+
+- Windows: with a settings file that cannot be written every change of the theme held the window up for a second.
+
+The sound, the parameters and saved projects are the same as before.
 
 ## Changes in 1.2.1
 
