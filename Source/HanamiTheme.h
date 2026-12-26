@@ -7,6 +7,9 @@ namespace hanami
 
 enum class ThemeId { Sakura = 0, Dark = 1 };
 
+/** What the window shows: the controls one turns every time, large and explained, or everything. */
+enum class ViewId { Simple = 0, Full = 1 };
+
 /** The steps of the gear menu's "UI Scale". */
 constexpr float kScales[] = { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
 
@@ -34,13 +37,14 @@ struct Palette
 
 const Palette& paletteFor (ThemeId) noexcept;
 const char* themeName (ThemeId) noexcept;
+const char* viewName (ViewId) noexcept;
 
 /** The theme in effect for every Hanami editor in this process (message thread). */
 ThemeId currentTheme() noexcept;
 const Palette& pal() noexcept;
 
-/** The choices that belong to this computer and not to a project: theme and UI scale. Shared by all open editors
-    through juce::SharedResourcePointer. Sakura unless Dark was picked, 100 % unless another scale was. Saved in
+/** The choices that belong to this computer and not to a project: theme, UI scale and view. Shared by all open editors
+    through juce::SharedResourcePointer. Sakura, 100 % and Simple unless something else was picked. Saved in
     %APPDATA%\Hanami\Hanami.settings (macOS: ~/Library/Application Support/Hanami/Hanami.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
 {
@@ -50,11 +54,14 @@ public:
     void setTheme (ThemeId);
     void setScale (float);                 // one of kScales
     float getScale() const noexcept { return scale; }
+    void setView (ViewId);
+    ViewId getView() const noexcept { return view; }
     /** Picks up what another copy of the plug-in has saved (cheap: looks at the file's time and size first). */
     void syncWithFile();
 
     static ThemeId loadSaved();
     static float loadSavedScale();
+    static ViewId loadSavedView();
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
@@ -62,6 +69,7 @@ private:
     void save (const char* key, const juce::var& value);
     void noteFile();
     float scale = 1.0f;
+    ViewId view = ViewId::Simple;
     juce::int64 fileTime = 0, fileSize = -1;
 
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)

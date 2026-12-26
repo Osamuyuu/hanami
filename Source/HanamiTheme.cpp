@@ -157,6 +157,11 @@ const char* themeName (ThemeId id) noexcept
     return id == ThemeId::Dark ? "Dark" : "Sakura";
 }
 
+const char* viewName (ViewId id) noexcept
+{
+    return id == ViewId::Full ? "Full" : "Simple";
+}
+
 ThemeId currentTheme() noexcept
 {
     return gTheme.load() == (int) ThemeId::Dark ? ThemeId::Dark : ThemeId::Sakura;
@@ -202,10 +207,20 @@ float ThemeManager::loadSavedScale()
     return 1.0f;      // anything else (a damaged file) is 100 %
 }
 
+ViewId ThemeManager::loadSavedView()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return ViewId::Simple;
+    juce::PropertiesFile props (file, settingsOptions());
+    return props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
+}
+
 ThemeManager::ThemeManager()
 {
     gTheme = (int) loadSaved();
     scale = loadSavedScale();
+    view = loadSavedView();
     noteFile();
 }
 
@@ -236,10 +251,12 @@ void ThemeManager::syncWithFile()
     fileSize = size;
     const auto saved = loadSaved();
     const auto savedScale = loadSavedScale();
-    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f)
+    const auto savedView = loadSavedView();
+    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f || savedView != view)
     {
         gTheme = (int) saved;
         scale = savedScale;
+        view = savedView;
         sendSynchronousChangeMessage();
     }
 }
@@ -248,6 +265,13 @@ void ThemeManager::setScale (float s)
 {
     scale = juce::jlimit (kScales[0], kScales[std::size (kScales) - 1], s);
     save ("scale", (double) scale);
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::setView (ViewId id)
+{
+    view = id;
+    save ("view", viewName (id));
     sendSynchronousChangeMessage();
 }
 

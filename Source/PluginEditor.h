@@ -48,17 +48,30 @@ private:
     double downProportion = 0.0;                     // where the knob was at the press
 };
 
-/** Rotary knob with an editable value box above and a name below. */
+/** The rows every control of the Simple view shares, so that values, names and captions stand in line. */
+struct SimpleRows
+{
+    int value = 0, knob = 0, name = 0, caption = 0;   // heights, from top to bottom
+    float text = 1.0f;                                // size of the text; 1 at the smallest window
+    int total() const noexcept { return value + knob + name + caption; }
+};
+
+/** Rotary knob with an editable value box above and a name below; in the Simple view larger, with a line in Korean
+    below the name. */
 class HanamiKnob : public juce::Component
 {
 public:
-    HanamiKnob (juce::AudioProcessorValueTreeState&, const juce::String& paramID, const juce::String& title);
+    HanamiKnob (juce::AudioProcessorValueTreeState&, const juce::String& paramID, const juce::String& title, const juce::String& caption = {});
     ~HanamiKnob() override;
     void resized() override;
+    void setRows (const SimpleRows&);                 // Simple; rows without height: the look of the Full view
+    bool isHeld() const noexcept { return dragging; }
+    void finishTyping() { valueLabel.hideEditor (false); }   // what has been typed counts
     void applyThemeColours();
     juce::Slider& getSlider() noexcept { return slider; }
     juce::Label& getValueLabel() noexcept { return valueLabel; }
     juce::Label& getNameLabel() noexcept { return nameLabel; }
+    juce::Label& getCaptionLabel() noexcept { return captionLabel; }
 
 private:
     void refreshValue();
@@ -66,8 +79,9 @@ private:
 
     juce::RangedAudioParameter* param = nullptr;
     bool dragging = false;
+    SimpleRows rows;
     FineSlider slider;
-    juce::Label valueLabel, nameLabel;
+    juce::Label valueLabel, nameLabel, captionLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
@@ -89,7 +103,9 @@ public:
 
     void push (float inDb, float outDb, float grDb);
     void setBypassed (bool);
+    void setLook (bool simple, float text);   // Simple: larger text, the traces' names in Korean too; text: grows with the window
     bool onThreshold() const noexcept { return hoverThresh || dragging; }   // the mouse is on the line, or holds it
+    bool isHeld() const noexcept { return dragging; }
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -104,6 +120,8 @@ public:
     juce::Rectangle<float> testPlot() const { return plot; }
     juce::Rectangle<float> testThreshBox() const { return threshBox; }
     float testLatestIn() const { return inH[(size_t) ((head - 1 + kHistory) % kHistory)]; }
+    float testLatestOut() const { return outH[(size_t) ((head - 1 + kHistory) % kHistory)]; }
+    float testLatestGr() const { return grH[(size_t) ((head - 1 + kHistory) % kHistory)]; }
     float testYForGr (float db) const { return yForGr (db); }
 
 private:
@@ -120,7 +138,8 @@ private:
     std::array<float, kHistory> inH {}, outH {}, grH {};
     int head = 0;
     juce::Rectangle<float> plot, threshBox;
-    bool hoverThresh = false, dragging = false, bypassed = false;
+    bool hoverThresh = false, dragging = false, bypassed = false, simple = false;
+    float textScale = 1.0f;
     float dragDb = 0.0f, dragY = 0.0f;   // the value being dragged (unsnapped) and the last mouse position
 };
 
@@ -131,6 +150,7 @@ class MeterView : public juce::Component
 public:
     void setValues (const float* inDb, const float* outDb, float grDb, bool stereo, float dtSeconds, double nowMs);
     void setBypassed (bool);
+    void setLook (bool simple, float text);   // Simple: the gain reduction as a headline over the bars
     void paint (juce::Graphics&) override;
     float testIn (int c) const noexcept { return in[c]; }   // UI test
     float getGr() const noexcept { return gr; }
@@ -143,13 +163,15 @@ private:
     float inHold = -100.0f, outHold = -100.0f, grHold = 0.0f;
     double holdUntil[3] {};
     juce::Rectangle<float> bars[3];
-    bool stereo = true, bypassed = false;
+    bool stereo = true, bypassed = false, simple = false;
+    float textScale = 1.0f;
 };
 
 /** "+0.0 dB" style text; a value that rounds to zero never shows a minus sign. */
 juce::String signedDbText (float db);
 
-/** Everything inside the plug-in window. The editor (below) scales it as a whole for the UI Scale setting. */
+/** Everything inside the plug-in window, in one of two views: Simple (the controls one turns every time, large and
+    explained) or Full (all of them). The editor (below) scales it as a whole for the UI Scale setting. */
 class MainView : public juce::Component,
                  private juce::Timer,
                  private juce::ChangeListener
@@ -173,6 +195,10 @@ public:
 
     std::function<void (float)> onScaleChanged;
 
+    hanami::ViewId getShownView() const noexcept { return shown; }
+    /** What only the Full view shows, is not at its default and does something to the sound just now. */
+    juce::StringArray hiddenSettings() const;
+
     // test hooks
     GraphView& getGraph() noexcept { return graph; }
     HanamiKnob& getKnob (int i) noexcept { return *knobs[(size_t) i]; }   // Threshold, Knee, Attack, Release, Harmonics, Mix, Gain
@@ -194,6 +220,13 @@ public:
     GearButton& getGearButton() noexcept { return gearButton; }
     juce::Label& getHintLabel() noexcept { return hintLabel; }
     juce::Label& getVersionLabel() noexcept { return versionLabel; }
+    juce::TextButton& getSimpleButton() noexcept { return simpleButton; }
+    juce::TextButton& getFullButton() noexcept { return fullButton; }
+    juce::TextButton& getListenMark() noexcept { return listenMark; }
+    juce::Label& getRatioLabel() noexcept { return ratioLabel; }
+    juce::Label& getRatioCaption() noexcept { return ratioCaption; }
+    juce::Label& getAutoGainCaption() noexcept { return autoGainCaption; }
+    juce::Label& getAutoGainLabel() noexcept { return autoGainLabel; }
     /** The UI test drives the displays itself, with its own clock, instead of the 60 Hz timer (no waiting, and
         nothing depends on how fast the machine is). */
     void useManualClockForTesting() { stopTimer(); }
@@ -207,12 +240,21 @@ private:
     void setRatio (int index);
     void setListen (int index);
     void syncButtons();
+    void followView();
+    void placeListenMark (int listen);
+    void refreshHint();
+    void layoutSimple (juce::Rectangle<int>);
+    void layoutFull (juce::Rectangle<int>);
+    int titleRight() const;
 
     HanamiAudioProcessor& proc;
     hanami::HanamiLookAndFeel& lnf;
     juce::SharedResourcePointer<hanami::ThemeManager> theme;
 
     GearButton gearButton;
+    juce::TextButton simpleButton { "Simple" }, fullButton { "Full" };   // the two halves of the view switch
+    hanami::ViewId shown = hanami::ViewId::Simple;
+    juce::TextButton listenMark;                                // Simple: lit while Listen is not Off
     HanamiKnob threshKnob, kneeKnob, attackKnob, releaseKnob, harmKnob, mixKnob, gainKnob;
     std::array<HanamiKnob*, 7> knobs { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &harmKnob, &mixKnob, &gainKnob };
 
@@ -224,15 +266,16 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     juce::Rectangle<int> compareArea;
     juce::TextButton ratioButtons[hanami::kNumRatios];
-    juce::Label ratioLabel;
+    juce::Label ratioLabel, ratioCaption;
     juce::TextButton autoGainButton { "Auto Gain" };
-    juce::Label autoGainValue;
+    juce::Label autoGainValue, autoGainLabel, autoGainCaption;  // the label and the captions: Simple only
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoGainAttachment;
 
     GraphView graph;
     MeterView meters;
     juce::Label hintLabel, versionLabel;                        // the bar at the bottom
     juce::Rectangle<int> headerArea, hintArea;
+    juce::Range<int> headerGap;                                 // between the title and the first button
     float lastScale = 1.0f;
     int ticks = 0;
     double lastUpdateMs = 0.0, lastFreshMs = 0.0;

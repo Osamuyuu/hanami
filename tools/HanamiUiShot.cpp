@@ -424,6 +424,9 @@ int main (int argc, char* argv[])
         }
     }
 
+    SharedResourcePointer<hanami::ThemeManager> theme;
+    theme->setView (hanami::ViewId::Full);     // from here on everything is tested in the Full view
+
     auto proc = std::make_unique<HanamiAudioProcessor>();
     proc->setClockForTesting (fakeClock);
     proc->setPlayConfigDetails (2, 2, sr, block);
@@ -1301,7 +1304,7 @@ int main (int argc, char* argv[])
                 ++buttons;
                 wanting += b->getWantsKeyboardFocus() ? 1 : 0;
             }
-        check ("buttons in the window (gear, A, B, Copy, Undo, Redo, three Listen, Bypass, four Ratio, Auto Gain)", (float) buttons, 15.0f, 0.0f);
+        check ("buttons in the window (gear, Simple, Full, LISTEN mark, A, B, Copy, Undo, Redo, three Listen, Bypass, four Ratio, Auto Gain)", (float) buttons, 18.0f, 0.0f);
         check ("  ... that want the keyboard focus", (float) wanting, 0.0f, 0.0f);
         check1 ("  ... and none is where the focus goes when the window gets it",
                 dynamic_cast<Button*> (KeyboardFocusTraverser().getDefaultComponent (ed.get())) == nullptr);

@@ -88,7 +88,7 @@ void HanamiLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w
     {
         juce::Path value;
         value.addCentredArc (cx, cy, arcR, arcR, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
-        g.setColour (slider.isEnabled() ? p.accent : p.textDim);
+        g.setColour (! slider.isEnabled() ? p.textDim : slider.getProperties()["threshold"] ? p.thresh : p.accent);   // the colour of its line in the graph
         g.strokePath (value, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
@@ -149,9 +149,34 @@ void HanamiLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, 
     g.drawText (b.getButtonText(), b.getLocalBounds().reduced (4, 0), juce::Justification::centred, false);
 }
 
-juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton&, int h) { return uiFont (juce::jmin (16.0f, (float) h * 0.55f), true); }
+juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton& b, int h)
+{
+    // a button that shows a value (Ratio) or stands beside the large knobs of the Simple view has a size of its own
+    const float own = b.getProperties()["fontHeight"];
+    return uiFont (own > 0.0f ? own : juce::jmin (16.0f, (float) h * 0.55f), true);
+}
 juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
 juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
+
+// As JUCE does it, but a value box has the round corners of the buttons beside it.
+void HanamiLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
+{
+    const auto box = label.getLocalBounds().toFloat().reduced (0.5f);
+    const float corner = juce::jmin (6.0f, box.getHeight() * 0.25f), alpha = label.isEnabled() ? 1.0f : 0.5f;
+    g.setColour (label.findColour (juce::Label::backgroundColourId));
+    g.fillRoundedRectangle (box, corner);
+    if (! label.isBeingEdited())
+    {
+        const auto font = getLabelFont (label);
+        const auto area = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
+        g.setColour (label.findColour (juce::Label::textColourId).withMultipliedAlpha (alpha));
+        g.setFont (font);
+        g.drawFittedText (label.getText(), area, label.getJustificationType(),
+                          juce::jmax (1, (int) ((float) area.getHeight() / font.getHeight())), label.getMinimumHorizontalScale());
+    }
+    g.setColour (label.findColour (juce::Label::outlineColourId).withMultipliedAlpha (alpha));
+    g.drawRoundedRectangle (box, corner, 1.0f);
+}
 
 // JUCE writes a line that cannot be chosen (the version) at half strength: too faint to read. Here it is dimmed text.
 void HanamiLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive,

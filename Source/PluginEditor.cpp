@@ -1,5 +1,7 @@
 #include "PluginEditor.h"
 
+#include <algorithm>
+#include <initializer_list>
 #include <iterator>
 
 #include "Params.h"
@@ -63,7 +65,8 @@ namespace
 }
 
 //==============================================================================
-HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, const juce::String& title)
+HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, const juce::String& title,
+                        const juce::String& caption)
 {
     param = state.getParameter (paramID);
 
@@ -102,6 +105,12 @@ HanamiKnob::HanamiKnob (juce::AudioProcessorValueTreeState& state, const juce::S
     nameLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (nameLabel);
 
+    captionLabel.setText (caption, juce::dontSendNotification);
+    captionLabel.setJustificationType (juce::Justification::centred);
+    captionLabel.setMinimumHorizontalScale (1.0f);
+    captionLabel.setBorderSize (juce::BorderSize<int> (0));
+    addChildComponent (captionLabel);
+
     applyThemeColours();
     refreshValue();
 }
@@ -139,13 +148,35 @@ void HanamiKnob::applyThemeColours()
     valueLabel.setColour (juce::Label::backgroundColourId, pal().field);
     valueLabel.setColour (juce::Label::outlineColourId, pal().outline);
     valueLabel.setColour (juce::TextEditor::outlineColourId, pal().outline);
+    captionLabel.setColour (juce::Label::textColourId, pal().textDim);
+}
+
+void HanamiKnob::setRows (const SimpleRows& newRows)
+{
+    rows = newRows;
+    captionLabel.setVisible (rows.knob > 0);
+    resized();
 }
 
 void HanamiKnob::resized()
 {
+    auto r = getLocalBounds();
+    if (rows.knob > 0)
+    {
+        valueLabel.setFont (uiFont (20.0f * rows.text, true));
+        nameLabel.setFont (uiFont (18.0f * rows.text, true));
+        captionLabel.setFont (uiFont (15.0f * rows.text));
+        const auto box = r.removeFromTop (rows.value).withTrimmedBottom (5);
+        valueLabel.setBounds (box.withSizeKeepingCentre (juce::jmin (r.getWidth(), juce::roundToInt (108.0f * rows.text)), box.getHeight()));
+        captionLabel.setBounds (r.removeFromBottom (rows.caption));
+        nameLabel.setBounds (r.removeFromBottom (rows.name));
+        const int d = juce::jmin (r.getWidth(), r.getHeight());
+        slider.setBounds (r.withSizeKeepingCentre (d, d));
+        return;
+    }
+
     // value box, knob and name stay together as one group in the middle of the cell, and the text grows
     // with the knob (15 px at the smallest window, up to 21 px)
-    auto r = getLocalBounds();
     const float scale = juce::jlimit (1.0f, 1.4f, (float) juce::jmin (r.getWidth(), r.getHeight() - 51) / 120.0f);
     const int valueH = juce::roundToInt (27.0f * scale), nameH = juce::roundToInt (24.0f * scale);
     const int d = juce::jmax (20, juce::jmin (r.getWidth(), r.getHeight() - valueH - nameH) - 4);
@@ -192,6 +223,14 @@ void GraphView::setBypassed (bool b)
     }
 }
 
+void GraphView::setLook (bool isSimple, float text)
+{
+    simple = isSimple;
+    textScale = text;
+    resized();
+    repaint();
+}
+
 void GraphView::push (float inDb, float outDb, float grDb)
 {
     inH[(size_t) head] = inDb;
@@ -204,8 +243,9 @@ void GraphView::push (float inDb, float outDb, float grDb)
 void GraphView::resized()
 {
     // left: the level scale, right: the scale of the gain reduction, below: what the traces are
-    plot = getLocalBounds().toFloat().reduced (1.0f).withTrimmedLeft (36.0f).withTrimmedRight (36.0f)
-                                     .withTrimmedTop (12.0f).withTrimmedBottom (27.0f);
+    const float side = (simple ? 40.0f : 36.0f) * textScale;
+    plot = getLocalBounds().toFloat().reduced (1.0f).withTrimmedLeft (side).withTrimmedRight (side)
+                                     .withTrimmedTop (12.0f).withTrimmedBottom ((simple ? 22.0f : 19.0f) * textScale + 8.0f);
 }
 
 float GraphView::yForDb (float db) const
@@ -238,7 +278,7 @@ void GraphView::paint (juce::Graphics& g)
 
     // bypassed: the compressor still runs (so switching back is seamless) but is not heard: its trace turns grey
     const auto grLine = bypassed ? p.grOff : p.gr, grFill = bypassed ? p.grOffFill : p.grFill;
-    const auto axisFont = uiFont (13.5f);
+    const auto axisFont = uiFont ((simple ? 14.5f : 13.5f) * textScale);
     const float axisH = axisFont.getHeight();
     g.setFont (axisFont);
     for (int db : { 0, -12, -24, -36, -48, -60, -72 })
@@ -256,11 +296,11 @@ void GraphView::paint (juce::Graphics& g)
         g.fillRect (juce::Rectangle<float> (plot.getRight(), yForGr ((float) db) - 1.0f, 4.0f, 2.0f));
     g.setColour (bypassed ? p.textDim : p.grText);
     for (int db : { 6, 12, 18, 24 })
-        g.drawText (juce::String (-db), juce::Rectangle<float> (plot.getRight() + 7.0f, yForGr ((float) db) - axisH * 0.5f, 30.0f, axisH),
+        g.drawText (juce::String (-db), juce::Rectangle<float> (plot.getRight() + 7.0f, yForGr ((float) db) - axisH * 0.5f, 30.0f * textScale, axisH),
                     juce::Justification::centredLeft, false);
 
     g.saveState();
-    g.reduceClipRegion (plot.toNearestInt());
+    g.reduceClipRegion (plot.toNearestInt().expanded (0, 1));   // a trace at the very edge keeps its thickness
 
     const float dx = plot.getWidth() / (float) (kHistory - 1);
     auto idxAt = [this] (int k) { return (size_t) ((head + k) % kHistory); };
@@ -312,10 +352,11 @@ void GraphView::paint (juce::Graphics& g)
     // threshold readout, above the line (below it when the line is at the very top)
     {
         const float y = yForDb (t);
-        const auto font = uiFont (14.5f, true);
+        const auto font = uiFont ((simple ? 15.5f : 14.5f) * textScale, true);
         const auto text = "Threshold " + juce::String (t, 1) + " dB";
-        auto box = juce::Rectangle<float> (plot.getX() + 56.0f, y - 26.0f,
-                                           juce::GlyphArrangement::getStringWidth (font, text) + 16.0f, 21.0f);
+        const float h = (simple ? 23.0f : 21.0f) * textScale;
+        auto box = juce::Rectangle<float> (plot.getX() + 56.0f, y - h - 5.0f,
+                                           juce::GlyphArrangement::getStringWidth (font, text) + 16.0f, h);
         if (box.getY() < plot.getY() + 2.0f)
             box.setY (y + 5.0f);
         threshBox = box;
@@ -328,13 +369,13 @@ void GraphView::paint (juce::Graphics& g)
 
     // what the traces are, each with a small piece of itself
     {
-        const auto font = uiFont (13.5f);
-        const float y = plot.getBottom() + 5.0f, h = 18.0f;
+        const auto font = uiFont ((simple ? 14.5f : 13.5f) * textScale);
+        const float y = plot.getBottom() + 5.0f, h = (simple ? 20.0f : 18.0f) * textScale;
         float x = plot.getX();
         g.setFont (font);
         auto item = [&] (const juce::String& name, juce::Colour line, juce::Colour fill, bool hangs)
         {
-            const juce::Rectangle<float> r (x, y + 4.0f, 20.0f, 10.0f);
+            const juce::Rectangle<float> r (x, y + h * 0.5f - 5.0f, 20.0f, 10.0f);
             g.setColour (fill);
             g.fillRect (r);
             g.setColour (line);
@@ -344,9 +385,10 @@ void GraphView::paint (juce::Graphics& g)
             g.drawText (name, juce::Rectangle<float> (r.getRight() + 6.0f, y, w, h), juce::Justification::centredLeft, false);
             x = r.getRight() + 6.0f + w + 18.0f;
         };
-        item ("IN", p.inLine, p.inTop, false);
-        item ("OUT", p.outLine, juce::Colours::transparentBlack, false);
-        item ("GR", grLine, grFill, true);
+        auto name = [this] (const char* english, const char* korean) { return simple ? english + (" " + ko (korean)) : juce::String (english); };
+        item (name ("IN", u8"입력"), p.inLine, p.inTop, false);
+        item (name ("OUT", u8"출력"), p.outLine, juce::Colours::transparentBlack, false);
+        item (name ("GR", u8"누른 양"), grLine, grFill, true);
         g.drawText (ko (u8"최근 6초"), juce::Rectangle<float> (x, y, plot.getRight() - x, h), juce::Justification::centredRight, false);
     }
 }
@@ -424,6 +466,13 @@ void MeterView::setBypassed (bool b)
     }
 }
 
+void MeterView::setLook (bool isSimple, float text)
+{
+    simple = isSimple;
+    textScale = text;
+    repaint();
+}
+
 void MeterView::setValues (const float* inDb, const float* outDb, float grDb, bool isStereo, float dt, double now)
 {
     stereo = isStereo;
@@ -455,10 +504,29 @@ void MeterView::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
     panel (g, bounds);
 
+    const float k = textScale;
     auto r = bounds.reduced (10.0f, 8.0f);
-    auto top = r.removeFromTop (26.0f);
-    auto bottom = r.removeFromBottom (18.0f);
-    r.removeFromTop (6.0f);
+    const auto grText = grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0");
+    const auto grColour = bypassed ? p.textDim : p.grText;
+    if (simple)
+    {
+        // what the plug-in is doing right now is the first thing to see
+        const auto head = r.removeFromTop (61.0f * k);
+        g.setFont (uiFont (15.0f * k));
+        g.setColour (p.textDim);
+        g.drawText (ko (u8"누른 양 (GR)"), head.withHeight (19.0f * k), juce::Justification::centred, false);
+        const auto large = uiFont (40.0f * k, true), unit = uiFont (20.0f * k, true);
+        const float w = juce::GlyphArrangement::getStringWidth (large, grText), unitW = juce::GlyphArrangement::getStringWidth (unit, "dB");
+        const int x = juce::roundToInt (head.getCentreX() - (w + 5.0f + unitW) * 0.5f), base = juce::roundToInt (head.getBottom() - 10.0f * k);
+        g.setColour (grColour);
+        g.setFont (large);
+        g.drawSingleLineText (grText, x, base);
+        g.setFont (unit);
+        g.drawSingleLineText ("dB", x + juce::roundToInt (w + 5.0f), base);
+    }
+    auto top = r.removeFromTop ((simple ? 22.0f : 26.0f) * k);
+    auto bottom = r.removeFromBottom ((simple ? 20.0f : 18.0f) * k);
+    r.removeFromTop (simple ? 3.0f : 6.0f);
     r.removeFromBottom (4.0f);
 
     // the gain reduction in the middle is what one looks for first: the wider column, the larger number
@@ -526,16 +594,19 @@ void MeterView::paint (juce::Graphics& g)
             g.fillRoundedRectangle (box.reduced (4.0f, 2.0f), 5.0f);
         }
         g.setColour (over ? p.overText : p.text);
-        g.setFont (uiFont (14.5f, true));
+        g.setFont (uiFont ((simple ? 15.5f : 14.5f) * k, true));
         g.drawText (dbText (held), box, juce::Justification::centred, false);
     };
     level (0, inHold);
     level (2, outHold);
-    g.setColour (bypassed ? p.textDim : p.grText);
-    g.setFont (uiFont (20.0f, true));
-    g.drawText (grHold >= 0.05f ? "-" + juce::String (grHold, 1) : juce::String ("0.0"), column (top, 1).expanded (4.0f, 0.0f), juce::Justification::centred, false);
+    if (! simple)
+    {
+        g.setColour (grColour);
+        g.setFont (uiFont (20.0f * k, true));
+        g.drawText (grText, column (top, 1).expanded (4.0f, 0.0f), juce::Justification::centred, false);
+    }
 
-    g.setFont (uiFont (13.5f, true));
+    g.setFont (uiFont ((simple ? 14.5f : 13.5f) * k, true));
     g.setColour (p.textDim);
     const char* names[] = { "IN", "GR", "OUT" };
     for (int col = 0; col < 3; ++col)
@@ -545,13 +616,13 @@ void MeterView::paint (juce::Graphics& g)
 //==============================================================================
 MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
     : proc (p), lnf (laf),
-      threshKnob (p.apvts, pid::thresh, "Threshold"),
+      threshKnob (p.apvts, pid::thresh, "Threshold", ko (u8"어디부터 누를지")),
       kneeKnob (p.apvts, pid::knee, "Knee"),
       attackKnob (p.apvts, pid::attack, "Attack"),
       releaseKnob (p.apvts, pid::release, "Release"),
-      harmKnob (p.apvts, pid::harm, "Harmonics"),
-      mixKnob (p.apvts, pid::mix, "Mix"),
-      gainKnob (p.apvts, pid::gain, "Gain"),
+      harmKnob (p.apvts, pid::harm, "Harmonics", ko (u8"배음을 얼마나 더할지")),
+      mixKnob (p.apvts, pid::mix, "Mix", ko (u8"원음과 섞기")),
+      gainKnob (p.apvts, pid::gain, "Gain", ko (u8"나가는 크기")),
       graph (p)
 {
     setOpaque (true);
@@ -559,9 +630,23 @@ MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
     gearButton.onClick = [this] { showSettingsMenu(); };
     addAndMakeVisible (gearButton);
 
+    simpleButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    simpleButton.onClick = [this] { theme->setView (ViewId::Simple); };
+    fullButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    fullButton.onClick = [this] { theme->setView (ViewId::Full); };
+    setHint (simpleButton, ko (u8"Simple — 자주 쓰는 것만 크게 봅니다. 소리와 설정은 그대로입니다"));
+    setHint (fullButton, ko (u8"Full — 모든 설정을 봅니다 (Knee, Attack, Release, Listen, A / B). 소리와 설정은 그대로입니다"));
+    listenMark.setToggleState (true, juce::dontSendNotification);
+    listenMark.onClick = [this] { setListen (0); };
+    setHint (listenMark, ko (u8"지금은 확인용 소리를 듣고 있습니다 (Listen). 누르면 평소 소리로 돌아갑니다"));
+    addAndMakeVisible (simpleButton);
+    addAndMakeVisible (fullButton);
+    addChildComponent (listenMark);
+
     for (auto* k : knobs)
         addAndMakeVisible (*k);
     gainKnob.getSlider().getProperties().set ("bipolar", true);
+    threshKnob.getSlider().getProperties().set ("threshold", true);
 
     setHint (gearButton, ko (u8"설정 — 테마 (Sakura / Dark), 화면 배율 (UI Scale), 맨 아래 줄은 버전"));
     setHint (threshKnob, ko (u8"Threshold — 이 크기를 넘는 소리부터 누릅니다. 낮출수록 많이 눌립니다"));
@@ -629,6 +714,8 @@ MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
     ratioLabel.setJustificationType (juce::Justification::centred);
     setHint (ratioLabel, ratioButtons[0].getProperties()["hint"].toString());
     addAndMakeVisible (ratioLabel);
+    ratioCaption.setText (ko (u8"누르는 세기"), juce::dontSendNotification);
+    setHint (ratioCaption, ratioButtons[0].getProperties()["hint"].toString());
 
     autoGainButton.setClickingTogglesState (true);
     setHint (autoGainButton, ko (u8"Auto Gain — 누른 소리를 원음과 같은 체감 크기로 맞추기. 숫자 = 맞추는 양 (꺼져 있으면 켤 때 들어갈 양)"));
@@ -639,6 +726,17 @@ MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
     autoGainValue.setFont (uiFont (15.0f, true));
     autoGainValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (autoGainValue);
+    autoGainLabel.setText ("Auto Gain", juce::dontSendNotification);
+    autoGainCaption.setText (ko (u8"원래 크기에 맞추기"), juce::dontSendNotification);
+    for (auto* l : { &autoGainLabel, &autoGainCaption })
+        setHint (*l, autoGainButton.getProperties()["hint"].toString());
+    for (auto* l : { &ratioCaption, &autoGainLabel, &autoGainCaption })
+    {
+        l->setJustificationType (juce::Justification::centred);
+        l->setMinimumHorizontalScale (1.0f);
+        l->setBorderSize (juce::BorderSize<int> (0));
+        addChildComponent (l);
+    }
 
     addAndMakeVisible (graph);
     setHint (meters, ko (u8"IN = 들어온 크기, GR = 누른 양, OUT = 나가는 크기. 숫자와 가는 선 = 최근 1.5초에서 가장 큰 값 (dB)"));
@@ -646,7 +744,6 @@ MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
 
     hintLabel.setFont (uiFont (15.5f));
     hintLabel.setMinimumHorizontalScale (1.0f);
-    hintLabel.setText (hintFor (nullptr), juce::dontSendNotification);
     versionLabel.setFont (uiFont (14.0f));
     versionLabel.setMinimumHorizontalScale (1.0f);
     versionLabel.setJustificationType (juce::Justification::centredRight);
@@ -654,6 +751,8 @@ MainView::MainView (HanamiAudioProcessor& p, HanamiLookAndFeel& laf)
     addAndMakeVisible (hintLabel);
     addAndMakeVisible (versionLabel);
 
+    shown = theme->getView();
+    hintLabel.setText (hintFor (nullptr), juce::dontSendNotification);
     applyThemeColours();
     lastScale = theme->getScale();
     theme->addChangeListener (this);
@@ -734,11 +833,87 @@ void MainView::syncButtons()
     const bool bypassed = bypassButton.getToggleState();
     graph.setBypassed (bypassed);
     meters.setBypassed (bypassed);
+
+    // the switch; in Simple nothing that is on in Full stays unseen
+    const bool simple = shown == ViewId::Simple;
+    lit (simpleButton, simple);
+    lit (fullButton, ! simple);
+    const int hidden = simple ? hiddenSettings().size() : 0;
+    const auto fullText = hidden > 0 ? "Full (" + juce::String (hidden) + ")" : juce::String ("Full");
+    if (fullButton.getButtonText() != fullText)
+    {
+        fullButton.setButtonText (fullText);
+        fullButton.setColour (juce::TextButton::textColourOffId, hidden > 0 ? pal().accentText : pal().text);
+    }
+    if (simple && listen != 0)
+        placeListenMark (listen);
+    if (listenMark.isVisible() != (simple && listen != 0))
+    {
+        listenMark.setVisible (simple && listen != 0);
+        repaint (headerArea);       // it takes the place of the word beside the name
+    }
+}
+
+// Beside the name, in the free part of the header; the word "turn off" goes first when there is no room.
+void MainView::placeListenMark (int listen)
+{
+    const int left = titleRight() + 14, room = undoButton.getX() - 10 - left;
+    auto widthOf = [this] (const juce::String& text)
+    {
+        return juce::roundToInt (juce::GlyphArrangement::getStringWidth (lnf.getTextButtonFont (listenMark, 32), text)) + 24;
+    };
+    const auto what = "LISTEN: " + listenNames()[listen].toUpperCase();
+    auto text = what + ko (u8" — 끄기");
+    if (widthOf (text) > room)
+        text = what;
+    listenMark.setButtonText (text);
+    listenMark.setBounds (left, headerArea.getCentreY() - 16, widthOf (text), 32);
+}
+
+// Something only the Full view shows must not change the sound unseen: the switch counts it, its hint lists it.
+juce::StringArray MainView::hiddenSettings() const
+{
+    juce::StringArray list;
+    auto value = [this] (const juce::String& id)
+    {
+        auto* prm = proc.apvts.getParameter (id);
+        return prm->convertFrom0to1 (prm->getValue());
+    };
+    if (value (pid::bypass) > 0.5f)
+        return list;                                    // the sound goes past all of it
+    if (value (pid::mix) > 0.0f)                        // at 0 % nothing of the compressed sound is in the output
+        for (const auto& id : { pid::knee, pid::attack, pid::release })
+        {
+            auto* prm = proc.apvts.getParameter (id);
+            const auto text = prm->getCurrentValueAsText();
+            if (text != prm->getText (prm->getDefaultValue(), 1024))     // as shown: what reads like the default is the default
+                list.add (prm->getName (64) + " " + text);
+        }
+    if (const int listen = juce::roundToInt (value (pid::listen)); listen != 0)
+        list.add ("Listen " + listenNames()[listen]);
+    return list;
+}
+
+// The view picked in this window, in another one or in another copy of the plug-in. While a control is held the change
+// waits until it is let go: the other view may not have that control. A value that is being typed counts, as when one
+// clicks anywhere else.
+void MainView::followView()
+{
+    if (shown == theme->getView() || graph.isHeld() || std::any_of (knobs.begin(), knobs.end(), [] (auto* k) { return k->isHeld(); }))
+        return;
+    for (auto* k : knobs)
+        k->finishTyping();
+    shown = theme->getView();
+    resized();
+    syncButtons();
+    refreshHint();
+    repaint();
 }
 
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     applyTheme();
+    followView();
     if (theme->getScale() != lastScale)
     {
         lastScale = theme->getScale();
@@ -759,13 +934,14 @@ void MainView::applyThemeColours()
     for (auto* k : knobs)
         k->applyThemeColours();
     // Bypass, and Listen while it is not Off, light up in the warning colour: what is heard is not the mix
-    for (auto* b : { &bypassButton, &listenButtons[1], &listenButtons[2] })
+    for (auto* b : { &bypassButton, &listenButtons[1], &listenButtons[2], &listenMark })
     {
         b->setColour (juce::TextButton::buttonOnColourId, pal().warnOn);
         b->setColour (juce::TextButton::textColourOnId, pal().warnOnText);
     }
-    for (auto* l : { &listenLabel, &versionLabel })
+    for (auto* l : { &listenLabel, &versionLabel, &ratioCaption, &autoGainCaption })
         l->setColour (juce::Label::textColourId, pal().textDim);
+    fullButton.setColour (juce::TextButton::textColourOffId, fullButton.getButtonText() == "Full" ? pal().text : pal().accentText);
     autoGainValue.setColour (juce::Label::textColourId, autoGainButton.getToggleState() ? pal().accentText : pal().textDim);
 }
 
@@ -812,13 +988,24 @@ void MainView::showSettingsMenu (juce::Component* parentForTesting)
 juce::String MainView::hintFor (juce::Component* c) const
 {
     if (c == &graph)
-        return graph.onThreshold() ? ko (u8"노란 선 = Threshold. 위아래로 끌어서 조절, Shift = 미세하게, 더블클릭 = 기본값")
+        return graph.onThreshold() ? ko (u8"가로 선 = Threshold. 위아래로 끌어서 조절, Shift = 미세하게, 더블클릭 = 기본값")
              : pal().light         ? ko (u8"분홍 = 들어온 크기, 자주색 선 = 나간 크기, 위에서 내려오는 파란색 = 누른 양 (오른쪽 눈금)")
                                    : ko (u8"회색 = 들어온 크기, 흰 선 = 나간 크기, 위에서 내려오는 하늘색 = 누른 양 (오른쪽 눈금)");
+    if (c == &fullButton && shown == ViewId::Simple)
+        if (const auto hidden = hiddenSettings(); ! hidden.isEmpty())
+            return ko (u8"Full에서 바꾼 설정 ") + juce::String (hidden.size()) + ko (u8"개: ") + hidden.joinIntoString (", ");
     for (; c != nullptr && c != this; c = c->getParentComponent())
         if (c->getProperties().contains ("hint"))
             return c->getProperties()["hint"].toString();
+    if (shown == ViewId::Simple)
+        return ko (u8"Hanami — 큰 소리를 눌러 고르게 만들고, 누른 만큼 배음을 더하는 컴프레서");
     return ko (u8"컨트롤 위에 마우스를 올리면 설명이 나옵니다. 더블클릭 = 기본값, Shift + 드래그 = 미세 조절");
+}
+
+void MainView::refreshHint()
+{
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    hintLabel.setText (hintFor (under != nullptr && isParentOf (under) ? under : nullptr), juce::dontSendNotification);
 }
 
 void MainView::timerCallback()
@@ -856,14 +1043,14 @@ void MainView::tick (double now)
         meters.setValues (inDb, outDb, gr, stereo, dt, now);
     }
     graph.push (lastIn, lastOut, lastGr);   // one point per tick keeps the history scrolling in real time
+    followView();
     syncButtons();
 
     const bool on = autoGainButton.getToggleState();
     autoGainValue.setText (signedDbText (proc.autoGainDb.load()), juce::dontSendNotification);
     autoGainValue.setColour (juce::Label::textColourId, on ? pal().accentText : pal().textDim);
 
-    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    hintLabel.setText (hintFor (under != nullptr && isParentOf (under) ? under : nullptr), juce::dontSendNotification);
+    refreshHint();
 
     // about once a second: a theme or scale picked in another copy of the plug-in that does not share this one's memory
     // (the VST3 and the Audio Unit loaded into one host) reaches this window through the settings file
@@ -881,26 +1068,30 @@ void MainView::paint (juce::Graphics& g)
     g.fillRect (hintArea);
     g.setColour (p.line);
     g.drawHorizontalLine (headerArea.getBottom() - 1, 0.0f, (float) getWidth());
-    g.drawHorizontalLine (compareArea.getBottom() - 1, 0.0f, (float) getWidth());
+    if (! compareArea.isEmpty())
+        g.drawHorizontalLine (compareArea.getBottom() - 1, 0.0f, (float) getWidth());
     g.drawHorizontalLine (hintArea.getY(), 0.0f, (float) getWidth());
 
-    // loose petals drifting across the header, and two resting in the bottom corners
-    const float W = (float) getWidth(), H = (float) hintArea.getY(), hh = (float) headerArea.getHeight();
+    // loose petals drifting across the header
+    const float hh = (float) headerArea.getHeight();
     struct Petal { float x, y, len, angle; };
     const Petal headerPetals[] = {
-        { 0.36f, 0.30f, 11.0f, 0.5f }, { 0.43f, 0.66f, 8.0f, 2.3f }, { 0.52f, 0.24f, 13.0f, 4.1f },
-        { 0.61f, 0.62f, 9.0f, 1.2f },  { 0.70f, 0.33f, 12.0f, 3.2f }, { 0.79f, 0.68f, 8.0f, 5.3f },
-        { 0.87f, 0.28f, 10.0f, 0.9f },
+        { 0.02f, 0.30f, 11.0f, 0.5f }, { 0.16f, 0.66f, 8.0f, 2.3f }, { 0.33f, 0.24f, 13.0f, 4.1f },
+        { 0.50f, 0.62f, 9.0f, 1.2f },  { 0.67f, 0.33f, 12.0f, 3.2f }, { 0.83f, 0.68f, 8.0f, 5.3f },
+        { 0.98f, 0.28f, 10.0f, 0.9f },
     };
     if (! p.petal.isTransparent())   // Sakura; Dark has no decoration, like Tamer
     {
+        // in the header they keep to the free space between the name and the first button
         g.setColour (p.petal.withMultipliedAlpha (2.2f));
+        const float gap = (float) headerGap.getLength();
+        float lastX = -1000.0f;
         for (const auto& pt : headerPetals)
-            g.fillPath (makePetal (pt.x * W, pt.y * hh, pt.len, pt.angle));
-        g.setColour (p.petal);
-        g.fillPath (makePetal (14.0f, H - 12.0f, 22.0f, 3.9f));
-        g.fillPath (makePetal (38.0f, H - 6.0f, 15.0f, 2.6f));
-        g.fillPath (makePetal (W - 20.0f, H - 16.0f, 20.0f, 0.7f));
+            if (const float x = (float) headerGap.getStart() + pt.x * gap; ! listenMark.isVisible() && x - lastX >= 28.0f)
+            {
+                g.fillPath (makePetal (x, pt.y * hh, pt.len, pt.angle));
+                lastX = x;
+            }
     }
 
     // title: a blossom and the name
@@ -913,18 +1104,30 @@ void MainView::paint (juce::Graphics& g)
     g.setFont (titleFont);
     g.setColour (p.title);
     g.drawText ("HANAMI", juce::Rectangle<float> (52.0f, 0.0f, 200.0f, hh), juce::Justification::centredLeft);
-    const float subX = 52.0f + juce::GlyphArrangement::getStringWidth (titleFont, "HANAMI") + 14.0f;
-    g.setFont (uiFont (14.5f));
-    g.setColour (p.textDim);
-    g.drawText ("compressor", juce::Rectangle<float> (subX, 3.0f, 140.0f, hh), juce::Justification::centredLeft);
+    if (! listenMark.isVisible())
+    {
+        g.setFont (uiFont (14.5f));
+        g.setColour (p.textDim);
+        g.drawText ("compressor", juce::Rectangle<float> ((float) titleRight() + 14.0f, 3.0f, 140.0f, hh), juce::Justification::centredLeft);
+    }
+}
+
+int MainView::titleRight() const
+{
+    return 52 + juce::roundToInt (juce::GlyphArrangement::getStringWidth (uiFont (26.0f, true), "HANAMI"));
 }
 
 void MainView::resized()
 {
+    const bool simple = shown == ViewId::Simple;
+    for (auto* c : std::initializer_list<juce::Component*> { &kneeKnob, &attackKnob, &releaseKnob, &slotButtons[0], &slotButtons[1], &copyButton,
+                                                             &listenLabel, &listenButtons[0], &listenButtons[1], &listenButtons[2] })
+        c->setVisible (! simple);
+    for (auto* c : { &ratioCaption, &autoGainLabel, &autoGainCaption })
+        c->setVisible (simple);
+
     auto r = getLocalBounds();
     headerArea = r.removeFromTop (54);
-    gearButton.setBounds (headerArea.getRight() - 48, 11, 32, 32);
-
     hintArea = r.removeFromBottom (kHintHeight);
     {
         auto bar = hintArea.withTrimmedLeft (11).withTrimmedRight (26);   // the corner that resizes the window is on the right
@@ -933,8 +1136,128 @@ void MainView::resized()
         hintLabel.setBounds (bar);
     }
 
-    // compare row: A / B, copy, Undo / Redo, Listen on the left, Bypass on the right. Every button is as wide
-    // as its text needs at the 16 px button font.
+    // Every button in the header and in the row below it is as wide as its text needs at the 16 px button font.
+    const auto font = uiFont (16.0f, true);
+    auto widthFor = [&font] (const juce::String& text) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, text)); };
+
+    // header, from the right: settings, then Simple | Full at the same place in both views (with room for "Full (4)")
+    auto head = headerArea.withTrimmedRight (16).withSizeKeepingCentre (headerArea.getWidth() - 16, 32);
+    head.setX (0);
+    gearButton.setBounds (head.removeFromRight (32));
+    head.removeFromRight (8);
+    fullButton.setBounds (head.removeFromRight (widthFor ("Full (4)") + 24));
+    simpleButton.setBounds (head.removeFromRight (widthFor ("Simple") + 24));
+    if (simple)
+    {
+        const int gap = juce::jlimit (10, 20, (getWidth() - 740) / 8);
+        head.removeFromRight (gap);
+        bypassButton.setBounds (head.removeFromRight (widthFor ("Bypass") + 24));
+        head.removeFromRight (gap);
+        redoButton.setBounds (head.removeFromRight (widthFor ("Redo") + 24));
+        head.removeFromRight (4);
+        undoButton.setBounds (head.removeFromRight (widthFor ("Undo") + 24));
+        compareArea = {};
+    }
+    const int subtitle = juce::roundToInt (juce::GlyphArrangement::getStringWidth (uiFont (14.5f), "compressor"));
+    headerGap = { titleRight() + 14 + subtitle + 20, juce::jmax (titleRight() + 14 + subtitle + 20, head.getRight() - 24) };
+
+    if (simple)
+        layoutSimple (r);
+    else
+        layoutFull (r);
+}
+
+// The display, and below it the six controls one turns every time. They share four rows: value, knob (or buttons), name,
+// caption. Knobs and text grow with the window.
+void MainView::layoutSimple (juce::Rectangle<int> r)
+{
+    r = r.withTrimmedLeft (16).withTrimmedRight (16).withTrimmedTop (12).withTrimmedBottom (10);
+
+    SimpleRows rows;
+    rows.text = juce::jlimit (1.0f, 1.4f, juce::jmin ((float) r.getWidth() / 788.0f, (float) r.getHeight() / 450.0f));
+    auto scaled = [&rows] (float size) { return juce::roundToInt (size * rows.text); };
+    rows.value = scaled (33.0f) + 5;
+    rows.name = scaled (26.0f);
+    rows.caption = scaled (21.0f);
+    rows.knob = juce::jlimit (96, scaled (130.0f), juce::roundToInt ((float) r.getHeight() * 0.43f) - rows.value - rows.name - rows.caption);
+
+    auto bottom = r.removeFromBottom (rows.total());
+    r.removeFromBottom (12);
+    graph.setLook (true, rows.text);
+    meters.setLook (true, rows.text);
+    meters.setBounds (r.removeFromRight (juce::jlimit (176, 260, r.getWidth() / 5)));
+    r.removeFromRight (12);
+    graph.setBounds (r);
+
+    // each column is as wide as its widest part; what is left is shared out evenly
+    const auto name = uiFont (18.0f * rows.text, true), caption = uiFont (15.0f * rows.text), value = uiFont (20.0f * rows.text, true);
+    auto width = [] (const juce::Font& f, const juce::String& text) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, text)) + 4; };
+    auto columnFor = [&] (int control, const juce::String& nameText, const juce::String& captionText)
+    {
+        return juce::jmax (control, width (name, nameText), width (caption, captionText));
+    };
+    const int ratioW = scaled (68.0f), ratioGap = scaled (8.0f), autoW = scaled (104.0f);
+    struct Column { HanamiKnob* knob; int width; };
+    Column columns[] = { { &threshKnob, 0 }, { nullptr, columnFor (ratioW * 2 + ratioGap, ratioLabel.getText(), ratioCaption.getText()) },
+                         { &harmKnob, 0 }, { &mixKnob, 0 }, { &gainKnob, 0 },
+                         { nullptr, columnFor (juce::jmax (autoW, width (value, "+24.0 dB")), autoGainLabel.getText(), autoGainCaption.getText()) } };
+    int used = 0;
+    for (auto& c : columns)
+    {
+        if (c.knob != nullptr)
+            c.width = columnFor (juce::jmax (rows.knob, scaled (108.0f)), c.knob->getNameLabel().getText(), c.knob->getCaptionLabel().getText());
+        used += c.width;
+    }
+    const float extra = (float) (bottom.getWidth() - used) / (float) std::size (columns);
+    juce::Rectangle<int> cells[std::size (columns)];
+    float x = (float) bottom.getX();
+    for (size_t i = 0; i < std::size (columns); ++i)
+    {
+        const float next = x + (float) columns[i].width + extra;
+        cells[i] = bottom.withX (juce::roundToInt (x)).withRight (juce::roundToInt (next));
+        x = next;
+        if (auto* k = columns[i].knob)
+        {
+            k->setRows (rows);
+            k->setBounds (cells[i]);
+        }
+    }
+
+    auto nameAndCaption = [&] (juce::Rectangle<int>& cell, juce::Label& nameLabel, juce::Label& captionLabel)
+    {
+        nameLabel.setFont (name);
+        captionLabel.setFont (caption);
+        captionLabel.setBounds (cell.removeFromBottom (rows.caption));
+        nameLabel.setBounds (cell.removeFromBottom (rows.name));
+    };
+
+    // Ratio: two by two, in the middle of the space the others use for value and knob
+    {
+        auto cell = cells[1];
+        nameAndCaption (cell, ratioLabel, ratioCaption);
+        const int h = scaled (46.0f);
+        auto block = cell.withSizeKeepingCentre (ratioW * 2 + ratioGap, h * 2 + ratioGap);
+        for (int i = 0; i < kNumRatios; ++i)
+        {
+            ratioButtons[i].getProperties().set ("fontHeight", 20.0f * rows.text);
+            ratioButtons[i].setBounds (block.getX() + (i % 2) * (ratioW + ratioGap), block.getY() + (i / 2) * (h + ratioGap), ratioW, h);
+        }
+    }
+    // Auto Gain: its amount in the row of the values, the button in the middle of the row of the knobs
+    {
+        auto cell = cells[5];
+        nameAndCaption (cell, autoGainLabel, autoGainCaption);
+        autoGainValue.setFont (value);
+        autoGainValue.setBounds (cell.removeFromTop (rows.value).withTrimmedBottom (5));
+        autoGainButton.setButtonText ("Auto");
+        autoGainButton.getProperties().set ("fontHeight", 18.0f * rows.text);
+        autoGainButton.setBounds (cell.withSizeKeepingCentre (autoW, scaled (46.0f)));
+    }
+}
+
+void MainView::layoutFull (juce::Rectangle<int> r)
+{
+    // compare row: A / B, copy, Undo / Redo, Listen on the left, Bypass on the right
     compareArea = r.removeFromTop (38);
     {
         auto row = compareArea.reduced (16, 0).withTrimmedTop (3).withTrimmedBottom (5);
@@ -954,32 +1277,47 @@ void MainView::resized()
     }
 
     r = r.withTrimmedLeft (16).withTrimmedRight (16).withTrimmedTop (12).withTrimmedBottom (6);
-    auto top = r.removeFromTop (juce::roundToInt ((float) r.getHeight() * 0.55f));
-    meters.setBounds (top.removeFromRight (juce::jlimit (164, 230, r.getWidth() / 5)));
-    top.removeFromRight (12);
-    graph.setBounds (top);
-    r.removeFromTop (8);
+    // the controls get the height they can use, the display the rest
+    const int cell = (r.getWidth() - 180) / (int) knobs.size();
+    const int controls = juce::jlimit (164, juce::jmax (164, r.getHeight() * 45 / 100),
+                                       juce::roundToInt (51.0f * juce::jlimit (1.0f, 1.4f, (float) cell / 120.0f)) + cell + 8);
+    const float text = juce::jlimit (1.0f, 1.4f, (float) controls / 170.0f);     // grows with the knobs
+    auto bottom = r.removeFromBottom (controls);
+    r.removeFromBottom (8);
+    graph.setLook (false, text);
+    meters.setLook (false, text);
+    meters.setBounds (r.removeFromRight (juce::jlimit (164, 230, r.getWidth() / 5)));
+    r.removeFromRight (12);
+    graph.setBounds (r);
 
-    auto bottom = r;
+    auto scaled = [text] (float size) { return juce::roundToInt (size * text); };
     auto ratioCol = bottom.removeFromRight (164);
     bottom.removeFromRight (16);
 
     const int kw = bottom.getWidth() / (int) knobs.size();
     for (auto* k : knobs)
+    {
+        k->setRows ({});
         k->setBounds (bottom.removeFromLeft (kw));
+    }
 
-    ratioLabel.setBounds (ratioCol.removeFromTop (24));
-    ratioCol.removeFromTop (2);
+    ratioLabel.setFont (uiFont (15.0f * text, true));
+    ratioLabel.setBounds (ratioCol.removeFromTop (scaled (24.0f)));
+    ratioCol.removeFromTop (scaled (2.0f));
     for (int row = 0; row < 2; ++row)
     {
-        auto line = ratioCol.removeFromTop (32);
+        auto line = ratioCol.removeFromTop (scaled (32.0f));
         ratioButtons[row * 2].setBounds (line.removeFromLeft (line.getWidth() / 2).reduced (3, 1));
         ratioButtons[row * 2 + 1].setBounds (line.reduced (3, 1));
-        ratioCol.removeFromTop (4);
+        ratioCol.removeFromTop (scaled (4.0f));
     }
-    ratioCol.removeFromTop (10);
-    autoGainButton.setBounds (ratioCol.removeFromTop (32).reduced (3, 0));
-    autoGainValue.setBounds (ratioCol.removeFromTop (24));
+    ratioCol.removeFromTop (scaled (10.0f));
+    autoGainButton.setButtonText ("Auto Gain");
+    autoGainButton.setBounds (ratioCol.removeFromTop (scaled (32.0f)).reduced (3, 0));
+    autoGainValue.setFont (uiFont (15.0f * text, true));
+    autoGainValue.setBounds (ratioCol.removeFromTop (scaled (24.0f)));
+    for (auto* b : { &ratioButtons[0], &ratioButtons[1], &ratioButtons[2], &ratioButtons[3], &autoGainButton })
+        b->getProperties().set ("fontHeight", 16.0f * text);
 }
 
 //==============================================================================
@@ -1021,13 +1359,15 @@ void HanamiAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().bg
 
 void HanamiAudioProcessorEditor::resized()
 {
-    // back to unscaled pixels; a size the window has only because of the rounding of the scale stays what it was, or a
+    // what is saved is in unscaled pixels; a size that only the rounding of the scale has made stays what it was, or a
     // project would grow or shrink by a pixel each time it is opened at another scale
     auto unscaled = [this] (int pixels, int now)
     {
-        return juce::roundToInt ((float) now * scale) == pixels ? now : (int) std::ceil ((float) pixels / scale - 0.001f);
+        return juce::roundToInt ((float) now * scale) == pixels ? now : juce::roundToInt ((float) pixels / scale);
     };
     proc.uiWidth = unscaled (getWidth(), proc.uiWidth);
     proc.uiHeight = unscaled (getHeight(), proc.uiHeight);
-    view.setBounds (0, 0, proc.uiWidth, proc.uiHeight);
+    // the view covers the last pixel too
+    auto covering = [this] (int pixels) { return (int) std::ceil ((float) pixels / scale - 0.001f); };
+    view.setBounds (0, 0, covering (getWidth()), covering (getHeight()));
 }
