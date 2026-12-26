@@ -2069,5 +2069,11 @@ static int coreTests()
         check1 ("a million characters before the number: read in less than a second", std::abs (v - 3.0f) < 0.001f && Time::getMillisecondCounterHiRes() - t0 < 1000.0,
                 String (v, 1) + " dB");
     }
+
+    // ---------------------------------------------------------------- program name
+    {
+        HanamiAudioProcessor p;
+        checkText ("the one program has a name (hosts list it)", String (p.getNumPrograms()) + " " + p.getProgramName (0), "1 Default");
+    }
     return fails;
 }
