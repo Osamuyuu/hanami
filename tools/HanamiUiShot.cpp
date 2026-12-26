@@ -2055,8 +2055,10 @@ static int coreTests()
             { "thresh", "-10 -20", "-10.0 dB" }, { "ratio", "4:1", "4:1" }, { "ratio", "8\xef\xbc\x9a" "1", "8:1" }, { "ratio", "1,5:1", "1.5:1" },
             // no number: the value stays where it is
             { "thresh", "\xef\xbc\x8d", "-30.0 dB" }, { "thresh", ".", "-30.0 dB" }, { "mix", "\xec\x8b\xad", "80 %" }, { "gain", "nan", "2.0 dB" } };
-        for (const auto& now : { std::pair<const char*, float> { "thresh", -30.0f }, { "mix", 80.0f }, { "gain", 2.0f }, { "ratio", 1.0f } })
-            p.apvts.getParameter (now.first)->setValueNotifyingHost (p.apvts.getParameter (now.first)->convertTo0to1 (now.second));
+        struct Start { const char* id; float value; };
+        const Start start[] = { { "thresh", -30.0f }, { "mix", 80.0f }, { "gain", 2.0f }, { "ratio", 1.0f } };
+        for (const auto& s : start)
+            p.apvts.getParameter (s.id)->setValueNotifyingHost (p.apvts.getParameter (s.id)->convertTo0to1 (s.value));
         for (const auto& t : typed)
         {
             auto* prm = p.apvts.getParameter (t.id);
@@ -2087,9 +2089,10 @@ static int coreTests()
         {
             auto p = std::make_unique<HanamiAudioProcessor>();
             p->setPlayConfigDetails (2, 2, sr, block);
-            for (const auto& s : { std::pair<const char*, float> { "thresh", -40.0f }, { "ratio", 2.0f }, { "attack", 5.0f }, { "release", 120.0f },
-                                   { "autogain", 1.0f }, { "listen", listen } })
-                p->apvts.getParameter (s.first)->setValueNotifyingHost (p->apvts.getParameter (s.first)->convertTo0to1 (s.second));
+            struct Start { const char* id; float value; };
+            const Start start[] = { { "thresh", -40.0f }, { "ratio", 2.0f }, { "attack", 5.0f }, { "release", 120.0f }, { "autogain", 1.0f }, { "listen", listen } };
+            for (const auto& s : start)
+                p->apvts.getParameter (s.id)->setValueNotifyingHost (p->apvts.getParameter (s.id)->convertTo0to1 (s.value));
             p->prepareToPlay (sr, block);
             return p;
         };
