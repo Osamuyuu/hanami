@@ -99,7 +99,7 @@ if(HANAMI_BUILD_TOOLS)
                           PUBLIC juce::juce_recommended_config_flags)
 
     juce_add_console_app(HanamiUiShot PRODUCT_NAME "HanamiUiShot")
-    target_sources(HanamiUiShot PRIVATE tools/HanamiUiShot.cpp ${HANAMI_SOURCES})
+    target_sources(HanamiUiShot PRIVATE tools/HanamiUiShot.cpp tools/HanamiViewTests.cpp ${HANAMI_SOURCES})
     if(WIN32)
         target_sources(HanamiUiShot PRIVATE tools/HanamiHostArgs.cpp)
     endif()

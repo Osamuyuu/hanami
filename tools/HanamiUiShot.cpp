@@ -30,6 +30,8 @@ static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 std::vector<std::string> hanamiToolArguments();   // tools/HanamiHostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
 #endif
 
+int runViewTests (const String& prefix);          // tools/HanamiViewTests.cpp: the two views, Simple and Full
+
 static StringArray commandLine ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     StringArray a;
@@ -424,6 +426,9 @@ int main (int argc, char* argv[])
         }
     }
 
+    say ("the two views:");
+    fails += runViewTests (prefix);
+    testRoot.getChildFile ("Hanami.settings").deleteFile();
     SharedResourcePointer<hanami::ThemeManager> theme;
     theme->setView (hanami::ViewId::Full);     // from here on everything is tested in the Full view
 
