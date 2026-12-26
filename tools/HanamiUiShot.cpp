@@ -2136,5 +2136,51 @@ static int coreTests()
         check1 ("  (which goes up to " + String (amount, 1) + " dB and falls when the Threshold is raised, to " + String (lowest, 1) + " dB)", amount > 10.0f && lowest < amount - 6.0f);
         check1 ("  ... and with Listen back at Off so is the output", after < 0.012f * plainPeak, String (Decibels::gainToDecibels (after / plainPeak), 1) + " dB");
     }
+
+    // ---------------------------------------------------------------- Auto Gain at its limit
+    // What the window needs to say so: true only while the match would take more than Auto Gain gives.
+    {
+        const double sr = 48000.0;
+        const int block = 480;
+        HanamiAudioProcessor p;
+        p.setPlayConfigDetails (2, 2, sr, block);
+        auto set = [&p] (const char* id, float v) { p.apvts.getParameter (id)->setValueNotifyingHost (p.apvts.getParameter (id)->convertTo0to1 (v)); };
+        auto play = [&] (float peak)
+        {
+            AudioBuffer<float> b (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < 1000; ++k)   // 10 s
+            {
+                for (int i = 0; i < block; ++i)
+                    for (int c = 0; c < 2; ++c)
+                        b.setSample (c, i, peak * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * (k * block + i) / sr));
+                p.processBlock (b, m);
+            }
+        };
+        auto checkAmount = [&] (const String& what, float want, bool atMax)
+        {
+            const float db = p.autoGainDb.load();
+            check1 (what, std::abs (db - want) < 0.2f && p.autoGainAtMax.load() == atMax, String (db, 1) + (p.autoGainAtMax.load() ? " dB (max)" : " dB"));
+        };
+        set ("ratio", 3.0f);
+        set ("harm", 0.0f);
+        set ("attack", 0.1f);
+        set ("release", 500.0f);
+        set ("thresh", -20.0f);
+        p.prepareToPlay (sr, block);
+        play (0.5f);
+        checkAmount ("Auto Gain, a sine at -6 dBFS, 8:1, Threshold -20 dB", 12.2f, false);   // (20 - 6.02) * 7 / 8
+        set ("thresh", -70.0f);
+        play (0.5f);
+        checkAmount ("  ... Threshold -70 dB: 56 dB would be needed, 24 is all there is", HanamiAudioProcessor::kAutoGainMaxDb, true);
+        set ("thresh", -30.0f);
+        play (0.5f);
+        checkAmount ("  ... Threshold -30 dB: no longer at the limit", 21.0f, false);
+        set ("thresh", -70.0f);
+        play (0.5f);
+        p.reset();
+        play (0.0f);
+        check1 ("  ... and not after a reset", ! p.autoGainAtMax.load());
+    }
     return fails;
 }

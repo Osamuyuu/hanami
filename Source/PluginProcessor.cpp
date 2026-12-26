@@ -10,7 +10,7 @@ namespace
     constexpr int kAgBlock = 256;
     constexpr double kAgTauS = 2.0;
     constexpr double kAgGateLufs = -60.0;
-    constexpr double kAgMaxDb = 24.0;
+    constexpr double kAgMaxDb = (double) HanamiAudioProcessor::kAutoGainMaxDb;
     constexpr double kPi = 3.14159265358979323846;
 
     // A sample far beyond anything a mix holds (+30 dBFS) is cut to this before the compressor and the loudness
@@ -238,6 +238,7 @@ void HanamiAudioProcessor::resetAutoGain() noexcept
     agCount = 0;
     agValid = false;
     autoGainDb.store (0.0f);
+    autoGainAtMax.store (false);
 }
 
 void HanamiAudioProcessor::updateAutoGain() noexcept
@@ -252,7 +253,11 @@ void HanamiAudioProcessor::updateAutoGain() noexcept
         agValid = true;
     }
     if (agValid && pW > 0.0)
-        agTgtDb = juce::jlimit (0.0, kAgMaxDb, 10.0 * std::log10 (pD / pW));
+    {
+        const double wanted = 10.0 * std::log10 (pD / pW);
+        agTgtDb = juce::jlimit (0.0, kAgMaxDb, wanted);
+        autoGainAtMax.store (wanted > kAgMaxDb);
+    }
     agStep = (std::pow (10.0, agTgtDb / 20.0) - agGain) / kAgBlock;
     autoGainDb.store ((float) (20.0 * std::log10 (agGain)));
 }

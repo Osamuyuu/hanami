@@ -65,6 +65,8 @@ public:
     // for the editor: peaks / largest gain reduction since the editor last read them
     std::atomic<float> inPeak[2] {}, outPeak[2] {}, grPeak { 0.0f };
     std::atomic<float> autoGainDb { 0.0f };   // current auto-gain amount (estimated even while it is off)
+    static constexpr float kAutoGainMaxDb = 24.0f;   // the most it can be
+    std::atomic<bool> autoGainAtMax { false };       // the match would need more than that: the output stays quieter than the input
     std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its displays on new audio
     int uiWidth = 920, uiHeight = 596;
 
