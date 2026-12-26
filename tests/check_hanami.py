@@ -388,7 +388,7 @@ line = next((l for l in out.splitlines() if l.startswith("units reported twice")
 check("no parameter hands the host its unit twice (value text and unit field)", line == "units reported twice: 0", line)
 _, _, _, out = run("host_text_2", voice[:fs], fs, {}, extra=["Threshold=25", "Gain=－3，5", "Ratio=8：1", "Mix=６０％", "Release=250 / 300"])
 said = dict(l.strip()[4:].split(" -> ", 1) for l in out.splitlines() if l.startswith("  set "))
-check('host text: Threshold "25" is -25 dB; full-width "－3，5", "8：1" and "６０％" are read like the plain ones; "250 / 300" is 250',
+check('host text: Threshold "25" is -25 dB; full-width minus, comma, colon, digits and percent sign count as the plain ones; "250 / 300" is 250',
       said == {"Threshold": "-25.0 dB", "Gain": "-3.5 dB", "Ratio": "8:1", "Mix": "60 %", "Release": "250 ms"}, str(said))
 
 for rate in (48000, 96000):
