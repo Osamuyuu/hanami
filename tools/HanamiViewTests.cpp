@@ -1,6 +1,6 @@
 // The two views of the window (Simple and Full), operated and measured. Part of HanamiUiShot; the settings file is the
 // temporary one that HanamiUiShot.cpp has set, and like there nothing is shown on the desktop and no check depends on
-// the wall clock.
+// the wall clock (but one: a settings file that cannot be written must not hold the window up).
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -229,6 +229,23 @@ void testSwitch()
                                                                    && ThemeManager::loadSavedView() == ViewId::Simple);
         theme->setTheme (ThemeId::Sakura);
         theme->setScale (1.0f);
+
+        // a file that cannot be written: the choice holds while the plug-in is loaded, and nothing stands still
+        // (macOS replaces such a file all the same: there the choice is saved)
+        const auto kept = file.loadFileAsString();
+        file.setReadOnly (true);
+        const double t0 = Time::getMillisecondCounterHiRes();
+        w.view->getFullButton().onClick();
+        theme->setTheme (ThemeId::Dark);
+        const double took = Time::getMillisecondCounterHiRes() - t0;
+        w.tick (61);
+        expect ("read-only settings file: view and theme change all the same", shows (*w.view, ViewId::Full) && hanami::currentTheme() == ThemeId::Dark);
+        expect ("  ... without a wait (" + String (took, 1) + " ms for both)", took < 250.0);
+        file.setReadOnly (false);
+       #if JUCE_WINDOWS
+        expect ("  ... the file is as it was", file.loadFileAsString() == kept);
+       #endif
+        theme->setTheme (ThemeId::Sakura);
     }
 
     // switched in the middle of something

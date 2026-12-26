@@ -227,9 +227,20 @@ ThemeManager::ThemeManager()
 // One key at a time, into the file as it is now: what another copy of the plug-in has saved meanwhile stays.
 void ThemeManager::save (const char* key, const juce::var& value)
 {
-    juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-    props.setValue (key, value);
-    props.saveIfNeeded();
+    const auto file = getSettingsFile();
+   #if JUCE_WINDOWS
+    // Windows does not replace a file that cannot be written: JUCE would try again and again for a second, and the window
+    // would stand still. The choice then lasts until the DAW is closed.
+    const bool canSave = ! file.existsAsFile() || file.hasWriteAccess();
+   #else
+    const bool canSave = true;      // (such a file is replaced all the same)
+   #endif
+    if (canSave)
+    {
+        juce::PropertiesFile props (file, settingsOptions());
+        props.setValue (key, value);
+        props.saveIfNeeded();
+    }
     noteFile();
 }
 
