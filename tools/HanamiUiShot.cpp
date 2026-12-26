@@ -2026,5 +2026,48 @@ static int coreTests()
         check1 ("60 random sequences of moves, switches, copies, Undo and Redo end where a model does (" + String (actions) + " actions, "
                     + String (copiesUndone) + " copies undone)", wrong == 0 && copiesUndone > 50, wrong == 0 ? String() : String (wrong) + " do not; the first " + firstWrong);
     }
+
+    // ---------------------------------------------------------------- typed numbers
+    // The value boxes and a host's own text field go through the same function of the parameter.
+    say ("numbers the way people type them:");
+    {
+        HanamiAudioProcessor p;
+        struct Typed { const char* id; const char* text; const char* shown; };
+        const Typed typed[] = {
+            // read as before
+            { "thresh", "-18", "-18.0 dB" }, { "thresh", "- 18", "-18.0 dB" }, { "thresh", "-18.0 dB", "-18.0 dB" }, { "thresh", "4", "4.0 dB" },
+            { "thresh", "6", "6.0 dB" }, { "thresh", "-6,5", "-6.5 dB" }, { "thresh", "-200", "-80.0 dB" }, { "gain", "+4", "4.0 dB" },
+            { "gain", "25", "12.0 dB" }, { "gain", ".5", "0.5 dB" }, { "gain", "-.5", "-0.5 dB" }, { "gain", "-,5", "-0.5 dB" }, { "mix", "5.", "5 %" },
+            { "mix", "50%", "50 %" }, { "attack", "0.15", "0.15 ms" }, { "release", "0012", "12 ms" }, { "release", "1200", "500 ms" },
+            // Threshold: 25 is meant as -25 (there is nothing above +6 dB); a plus sign says otherwise
+            { "thresh", "25", "-25.0 dB" }, { "thresh", "25 dB", "-25.0 dB" }, { "thresh", "6,5", "-6.5 dB" }, { "thresh", "200", "-80.0 dB" },
+            { "thresh", "+25", "6.0 dB" }, { "thresh", "\xef\xbc\x8b" "25", "6.0 dB" },
+            // full-width digits, signs, comma, point, percent sign; minus sign, en dash, em dash, full-width hyphen
+            { "thresh", "\xef\xbc\x8d" "18", "-18.0 dB" }, { "thresh", "\xef\xbc\x8d\xef\xbc\x91\xef\xbc\x98", "-18.0 dB" },
+            { "thresh", "\xe2\x88\x92" "18", "-18.0 dB" }, { "thresh", "\xe2\x80\x93" "18", "-18.0 dB" }, { "thresh", "\xe2\x80\x94" "18", "-18.0 dB" },
+            { "gain", "4\xef\xbc\x8c" "5", "4.5 dB" }, { "gain", "4\xef\xbc\x8e" "5", "4.5 dB" }, { "mix", "\xef\xbc\x96\xef\xbc\x90\xef\xbc\x85", "60 %" },
+            // a decimal comma, also with three digits after it: no control here reaches 1000
+            { "gain", "3,5", "3.5 dB" }, { "attack", "0,250", "0.25 ms" }, { "release", "2,500", "2.5 ms" },
+            // thousands, where nothing else can be meant
+            { "release", "1,200.5", "500 ms" }, { "release", "1 200", "500 ms" },
+            // the first number only, never two of them in one
+            { "mix", "1/3", "1 %" }, { "mix", "12 34", "12 %" }, { "mix", "10-20", "10 %" }, { "gain", "3.5.7", "3.5 dB" }, { "harm", "50 % (100 %)", "50 %" },
+            { "thresh", "-10 -20", "-10.0 dB" }, { "ratio", "4:1", "4:1" }, { "ratio", "8\xef\xbc\x9a" "1", "8:1" }, { "ratio", "1,5:1", "1.5:1" },
+            // no number: the value stays where it is
+            { "thresh", "\xef\xbc\x8d", "-30.0 dB" }, { "thresh", ".", "-30.0 dB" }, { "mix", "\xec\x8b\xad", "80 %" }, { "gain", "nan", "2.0 dB" } };
+        for (const auto& now : { std::pair<const char*, float> { "thresh", -30.0f }, { "mix", 80.0f }, { "gain", 2.0f }, { "ratio", 1.0f } })
+            p.apvts.getParameter (now.first)->setValueNotifyingHost (p.apvts.getParameter (now.first)->convertTo0to1 (now.second));
+        for (const auto& t : typed)
+        {
+            auto* prm = p.apvts.getParameter (t.id);
+            checkText (prm->getName (100) + " \"" + String::fromUTF8 (t.text) + "\"", prm->getText (prm->getValueForText (String::fromUTF8 (t.text)), 100), t.shown);
+        }
+        // pasted by accident: a long text must not hold up the window
+        const auto t0 = Time::getMillisecondCounterHiRes();
+        auto* gain = p.apvts.getParameter ("gain");
+        const float v = gain->convertFrom0to1 (gain->getValueForText (String::repeatedString ("x ", 500000) + "3"));
+        check1 ("a million characters before the number: read in less than a second", std::abs (v - 3.0f) < 0.001f && Time::getMillisecondCounterHiRes() - t0 < 1000.0,
+                String (v, 1) + " dB");
+    }
     return fails;
 }
