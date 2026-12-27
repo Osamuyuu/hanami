@@ -504,12 +504,13 @@ void testHiddenSettings()
 
 //==============================================================================
 // The mouse, the wheel and the displays: what was found wrong here or in one of the sister plug-ins.
-MouseWheelDetails wheelBy (float delta)
+MouseWheelDetails wheelBy (float delta, bool smooth = false)
 {
     MouseWheelDetails d;
     d.deltaX = 0.0f;
     d.deltaY = delta;
-    d.isReversed = d.isSmooth = d.isInertial = false;
+    d.isSmooth = smooth;
+    d.isReversed = d.isInertial = false;
     return d;
 }
 constexpr float kNotch = 0.5f * 120.0f / 256.0f;        // one notch of a mouse wheel, as JUCE hands it on from Windows
@@ -528,10 +529,13 @@ void testMouse()
     const auto now = Time::getCurrentTime();
 
     // three notches in three messages, in 40 parts each and in 120 (a touchpad, a wheel without notches): the same way.
-    // The gaps are 0 .. 3 ms: several messages can carry the same time.
+    // The gaps are 0 .. 3 ms: several messages can carry the same time. (A Mac marks the parts as smooth.)
     int64 when = 5000;
+    const bool ownWheel = FineSlider::macWheel;
+    for (const bool mac : { false, true })
     for (int i = 0; i < 7; ++i)
     {
+        FineSlider::macWheel = mac;
         auto& sl = v.getKnob (i).getSlider();
         const auto c = centreOf (sl);
         float end[3] {};
@@ -542,15 +546,31 @@ void testMouse()
             toDefault (knobIds[i]);
             when += 5000;
             for (int k = 0; k < 3 * parts; ++k)
-                sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += (n == 0 ? 60 : k % 4))), wheelBy (-kNotch / (float) parts));
+                sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += (n == 0 ? 60 : k % 4))), wheelBy (-kNotch / (float) parts, mac && n > 0));
             end[n] = normal (knobIds[i]);
             said << (n == 0 ? "" : n == 1 ? ", in 40 parts " : ", in 120 ") << proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText();
         }
         const float def = proc->apvts.getParameter (knobIds[i])->getDefaultValue();
-        expect (v.getKnob (i).getNameLabel().getText() + ": three notches of the wheel " + said,
+        expect (String (mac ? "a Mac's wheel, " : "") + v.getKnob (i).getNameLabel().getText() + ": three notches of the wheel " + said,
                 end[0] < def - 0.05f && std::abs (end[1] - end[0]) < 0.006f && std::abs (end[2] - end[0]) < 0.006f);
+        if (mac)
+        {
+            // a mouse's wheel turned slowly sends less than a step of the value for a notch there: a step it is all the same
+            toDefault (knobIds[i]);
+            when += 5000;
+            int moves = 0;
+            for (int k = 0; k < 10; ++k)
+            {
+                const double before = sl.getValue();
+                sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += 60)), wheelBy (-1.0f / 256.0f));
+                moves += sl.getValue() < before ? 1 : 0;
+            }
+            expect ("  ... turned slowly, ten notches: " + String (moves) + " moved it, to " + proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText(),
+                    moves == 10 && def - normal (knobIds[i]) < 0.15f);
+        }
         toDefault (knobIds[i]);
     }
+    FineSlider::macWheel = ownWheel;
 
     // the wheel turned while a knob is held
     {
@@ -790,6 +810,30 @@ void testDisplays()
         w.tick (150);
         expect ("  ... and they fall once the audio stops: after 2.5 s IN bar " + String (v.getMeters().testIn (0), 1) + ", IN trace " + String (v.getGraph().testLatestIn(), 1),
                 v.getMeters().testIn (0) < -40.0f && v.getGraph().testLatestIn() < -100.0f);
+    }
+
+    // samples that are numbers and no sound (1e38, something broken in front of the plug-in): the meters come back from them
+    {
+        auto after = [&] (bool broken)
+        {
+            auto p = makeProcessor();
+            setP (*p, "thresh", -30.0f);
+            Window w (*p);
+            if (broken)
+                w.play ([] (int) { return 1.0e38f; }, 0.2);
+            w.play (sine (0.125f), 4.0);
+            auto& m = w.view->getMeters();
+            return std::array<float, 6> { m.testIn (0), m.testGr(), m.testOut (0), m.testHold (0), m.testHold (1), m.testHold (2) };
+        };
+        const auto a = after (false), b = after (true);
+        String said;
+        bool same = true;
+        for (size_t k = 0; k < a.size(); ++k)
+        {
+            said << (k == 0 ? "bars " : k == 3 ? " dB, numbers " : ", ") << String (b[k], 1) << " (" << String (a[k], 1) << ")";
+            same = same && std::abs (a[k] - b[k]) < 0.2f;
+        }
+        expect ("samples of 1e38 for 0.2 s, then four seconds of a tone at -18 dBFS: " + said, same);
     }
 
     // a reduction beyond 24 dB still has a place on the scale, and the scale says which

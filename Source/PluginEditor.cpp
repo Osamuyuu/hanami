@@ -488,13 +488,14 @@ void MeterView::setLook (bool isSimple, float text)
 
 void MeterView::setValues (const float* inDb, const float* outDb, float grDb, bool isStereo, float dt, double now)
 {
+    // the bars fall from the end of their scale, however far past it a peak was (a broken sample of 1e38 is +760 dB)
     stereo = isStereo;
     for (int c = 0; c < 2; ++c)
     {
-        in[c] = juce::jmax (inDb[c], in[c] - 24.0f * dt);
-        out[c] = juce::jmax (outDb[c], out[c] - 24.0f * dt);
+        in[c] = juce::jmin (kTopDb, juce::jmax (inDb[c], in[c] - 24.0f * dt));
+        out[c] = juce::jmin (kTopDb, juce::jmax (outDb[c], out[c] - 24.0f * dt));
     }
-    gr = juce::jmax (grDb, gr - 40.0f * dt);
+    gr = juce::jmin (96.0f, juce::jmax (grDb, gr - 40.0f * dt));
 
     // numbers on top: highest value of the last 1.5 s
     inHold.push (juce::jmax (inDb[0], stereo ? inDb[1] : -120.0f), now);
@@ -541,7 +542,7 @@ void MeterView::paint (juce::Graphics& g)
     {
         return area.withX (col == 0 ? area.getX() : col == 1 ? area.getX() + sideW : area.getX() + sideW + midW).withWidth (col == 1 ? midW : sideW);
     };
-    auto mapY = [&r] (float db) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f) * r.getHeight(); };
+    auto mapY = [&r] (float db) { return r.getBottom() - juce::jlimit (0.0f, 1.0f, (db - kBottomDb) / (kTopDb - kBottomDb)) * r.getHeight(); };
 
     auto levelColumn = [&] (int col, const float* v, float held)
     {
@@ -553,14 +554,14 @@ void MeterView::paint (juce::Graphics& g)
             auto bar = juce::Rectangle<float> (c.getX() + (bw + 3.0f) * (float) b, c.getY(), bw, c.getHeight());
             g.setColour (p.meterWell);
             g.fillRoundedRectangle (bar, 2.0f);
-            g.setGradientFill (juce::ColourGradient (p.meterHigh, 0.0f, mapY (6.0f), p.meterLow, 0.0f, mapY (-40.0f), false));
+            g.setGradientFill (juce::ColourGradient (p.meterHigh, 0.0f, mapY (kTopDb), p.meterLow, 0.0f, mapY (-40.0f), false));
             g.fillRoundedRectangle (bar.withTop (mapY (v[b])), 2.0f);
             if (b == 0)
                 bars[col] = bar;
         }
         g.setColour (p.textDim);
         g.fillRect (c.getX(), mapY (0.0f) - 0.5f, c.getWidth(), 1.0f);
-        if (held > -60.0f)
+        if (held > kBottomDb)
         {
             g.setColour (held >= 0.0f ? p.over : p.text);
             g.fillRect (c.getX(), mapY (held) - 1.0f, c.getWidth(), 2.0f);

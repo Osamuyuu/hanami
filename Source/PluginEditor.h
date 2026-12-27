@@ -85,20 +85,28 @@ public:
 
     // juce::Slider moves by one step at least for every message of the wheel. A mouse sends one for a notch, a touchpad or
     // a wheel without notches dozens of small ones: the knob ran to its end. Here what is less than a step is kept
-    // for the next message, so that the way is the same in however many parts it arrives.
+    // for the next message, so that the way is the same in however many parts it arrives. Only a notch is a step at
+    // least: a Mac sends less than that for a mouse's wheel turned slowly (and marks what comes from a touchpad as smooth).
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
         if (held || e.mods.isAnyMouseButtonDown())
             return;
         const float delta = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? -wheel.deltaX : wheel.deltaY) * (wheel.isReversed ? -1.0f : 1.0f);
-        const bool twice = e.eventTime == wheelTime && std::abs (delta) >= 0.23f;      // a whole notch: Windows sometimes sends it twice
+        const bool notch = macWheel ? ! wheel.isSmooth : std::abs (delta) >= 0.23f;
+        const bool twice = notch && e.eventTime == wheelTime;                           // Windows sometimes sends it twice
         wheelTime = e.eventTime;
         if (twice || delta == 0.0f)
             return;
         if (! juce::exactlyEqual (getValue(), wheelValue))                              // moved in another way since
             wheelPos = valueToProportionOfLength (getValue());
         wheelPos = juce::jlimit (0.0, 1.0, wheelPos + 0.15 * delta);                    // as far as juce::Slider goes
-        const double value = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelPos));
+        const auto range = getNormalisableRange();
+        double value = range.snapToLegalValue (proportionOfLengthToValue (wheelPos));
+        if (notch && juce::exactlyEqual (value, getValue()))
+        {
+            value = range.snapToLegalValue (value + (delta > 0.0f ? getInterval() : -getInterval()));
+            wheelPos = valueToProportionOfLength (value);
+        }
         if (! juce::exactlyEqual (value, getValue()))
         {
             const ScopedDragNotification drag (*this);
@@ -106,6 +114,13 @@ public:
         }
         wheelValue = getValue();
     }
+
+    // whose wheel it is (the window test tries both)
+   #if JUCE_MAC
+    static inline bool macWheel = true;
+   #else
+    static inline bool macWheel = false;
+   #endif
 
 private:
     juce::Point<float> downPos, lastPos, fedPos;     // the mouse (at the press, last), and the position juce::Slider gets
@@ -254,12 +269,15 @@ public:
     void setLook (bool simple, float text);   // Simple: the gain reduction as a headline over the bars
     void paint (juce::Graphics&) override;
     float testIn (int c) const noexcept { return in[c]; }   // UI test
+    float testOut (int c) const noexcept { return out[c]; }
     float getGr() const noexcept { return gr; }
     float testGr() const noexcept { return gr; }
     juce::Rectangle<float> testBar (int col) const { return bars[col]; }   // IN left, GR, OUT left, as painted last
     float testHold (int col) const noexcept { return col == 0 ? inHold.get() : col == 1 ? grHold.get() : outHold.get(); }
 
 private:
+    static constexpr float kTopDb = 6.0f, kBottomDb = -60.0f;    // the scale of IN and OUT
+
     float in[2] { -100.0f, -100.0f }, out[2] { -100.0f, -100.0f }, gr = 0.0f;
     PeakHold inHold { -100.0f }, outHold { -100.0f }, grHold { 0.0f };
     float grRange = 24.0f;
