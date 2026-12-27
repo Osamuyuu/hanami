@@ -567,6 +567,14 @@ void testMouse()
             }
             expect ("  ... turned slowly, ten notches: " + String (moves) + " moved it, to " + proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText(),
                     moves == 10 && def - normal (knobIds[i]) < 0.15f);
+            // with Shift held a Mac turns the wheel sideways
+            toDefault (knobIds[i]);
+            when += 5000;
+            auto sideways = wheelBy (0.0f);
+            sideways.deltaX = -kNotch;
+            for (int k = 0; k < 3; ++k)
+                sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += 60), ModifierKeys (ModifierKeys::shiftModifier)), sideways);
+            expect ("  ... with Shift held, three notches down: " + proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText(), std::abs (normal (knobIds[i]) - end[0]) < 0.006f);
         }
         toDefault (knobIds[i]);
     }

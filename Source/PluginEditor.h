@@ -91,7 +91,8 @@ public:
     {
         if (held || e.mods.isAnyMouseButtonDown())
             return;
-        const float delta = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? -wheel.deltaX : wheel.deltaY) * (wheel.isReversed ? -1.0f : 1.0f);
+        const float sideways = macWheel && e.mods.isShiftDown() ? wheel.deltaX : -wheel.deltaX;      // (a Mac makes "up" that with Shift held)
+        const float delta = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? sideways : wheel.deltaY) * (wheel.isReversed ? -1.0f : 1.0f);
         const bool notch = macWheel ? ! wheel.isSmooth : std::abs (delta) >= 0.23f;
         const bool twice = notch && e.eventTime == wheelTime;                           // Windows sometimes sends it twice
         wheelTime = e.eventTime;
