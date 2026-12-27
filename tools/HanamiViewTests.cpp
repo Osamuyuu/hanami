@@ -567,14 +567,14 @@ void testMouse()
             }
             expect ("  ... turned slowly, ten notches: " + String (moves) + " moved it, to " + proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText(),
                     moves == 10 && def - normal (knobIds[i]) < 0.15f);
-            // with Shift held a Mac turns the wheel sideways
+            // with Shift held (a tenth of the way) a Mac turns the wheel sideways
             toDefault (knobIds[i]);
             when += 5000;
             auto sideways = wheelBy (0.0f);
             sideways.deltaX = -kNotch;
-            for (int k = 0; k < 3; ++k)
+            for (int k = 0; k < 30; ++k)
                 sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += 60), ModifierKeys (ModifierKeys::shiftModifier)), sideways);
-            expect ("  ... with Shift held, three notches down: " + proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText(), std::abs (normal (knobIds[i]) - end[0]) < 0.006f);
+            expect ("  ... with Shift held, thirty notches down: " + proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText(), std::abs (normal (knobIds[i]) - end[0]) < 0.025f);
         }
         toDefault (knobIds[i]);
     }
@@ -699,6 +699,25 @@ void testMouse()
             sl.mouseUp (mouse (sl, c.translated (0.0f, 50.0f), c, true, now, m));
             if (std::abs (from - normal (knobIds[i]) - 0.02f) > 0.006f)          // 50 px are a fifth of the way
                 wrong.add (v.getKnob (i).getNameLabel().getText() + " " + String (from - normal (knobIds[i]), 3));
+            toDefault (knobIds[i]);
+        }
+        // with the wheel ten notches go as far as one without the key
+        for (int i = 0; i < 7; ++i)
+        {
+            auto& sl = v.getKnob (i).getSlider();
+            const auto c = centreOf (sl);
+            float end[2] {};
+            for (int n = 0; n < 2; ++n)
+            {
+                toDefault (knobIds[i]);
+                when += 5000;
+                for (int k = 0; k < (n == 0 ? 1 : 10); ++k)
+                    sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += 60), ModifierKeys (n == 0 ? 0 : key.flags)), wheelBy (-kNotch));
+                end[n] = normal (knobIds[i]);
+            }
+            const float def = proc->apvts.getParameter (knobIds[i])->getDefaultValue();
+            if (end[0] > def - 0.03f || std::abs (end[1] - end[0]) > 0.012f)
+                wrong.add (v.getKnob (i).getNameLabel().getText() + " with the wheel (" + String (def - end[0], 3) + ", ten with the key " + String (def - end[1], 3) + ")");
             toDefault (knobIds[i]);
         }
         auto& gv = v.getGraph();

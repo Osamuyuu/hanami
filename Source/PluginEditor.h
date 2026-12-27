@@ -14,7 +14,7 @@
 /** The right and the middle button of the mouse. JUCE's sliders and buttons take them for the left one; here they do nothing. */
 inline bool isOtherMouseButton (const juce::MouseEvent& e) { return e.mods.isRightButtonDown() || e.mods.isMiddleButtonDown(); }
 
-/** Shift, Ctrl or Cmd is held: a tenth of the way, on the knobs as on the threshold line. */
+/** Shift, Ctrl or Cmd is held: a tenth of the way, on the knobs (dragged or with the wheel) as on the threshold line. */
 inline bool isFine (const juce::MouseEvent& e) { return e.mods.isShiftDown() || e.mods.isCtrlDown() || e.mods.isCommandDown(); }
 
 /** A button that only the left button of the mouse clicks. */
@@ -100,7 +100,7 @@ public:
             return;
         if (! juce::exactlyEqual (getValue(), wheelValue))                              // moved in another way since
             wheelPos = valueToProportionOfLength (getValue());
-        wheelPos = juce::jlimit (0.0, 1.0, wheelPos + 0.15 * delta);                    // as far as juce::Slider goes
+        wheelPos = juce::jlimit (0.0, 1.0, wheelPos + (isFine (e) ? 0.015 : 0.15) * delta);    // as far as juce::Slider goes, or a tenth
         const auto range = getNormalisableRange();
         double value = range.snapToLegalValue (proportionOfLengthToValue (wheelPos));
         if (notch && juce::exactlyEqual (value, getValue()))

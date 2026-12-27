@@ -28,7 +28,7 @@
 2. **Ratio**로 누르는 세기를, **Harmonics**로 배음의 양을 고릅니다.
 3. **Auto Gain**을 켜고 **Bypass**를 켰다 껐다 하며 비교합니다. 크기가 비슷해지니 소리가 어떻게 달라졌는지만 들을 수 있습니다. 너무 눌린 것 같으면 **Mix**를 내립니다.
 
-노브 더블클릭 = 기본값, Shift(또는 Ctrl / Cmd) + 드래그 = 미세 조절, 숫자 칸 더블클릭 = 직접 입력. 컨트롤 위에 마우스를 올리면 맨 아래 줄에 설명이 나옵니다.
+노브 더블클릭 = 기본값, Shift(또는 Ctrl / Cmd) + 드래그나 휠 = 미세 조절, 숫자 칸 더블클릭 = 직접 입력. 컨트롤 위에 마우스를 올리면 맨 아래 줄에 설명이 나옵니다.
 
 ## 다운로드 / Download
 
@@ -71,7 +71,7 @@ No compression, no harmonics.
 
 | | |
 |---|---|
-| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (double click = default). With Shift, Ctrl or Cmd held the line and the knobs move a tenth as far. Typed without a sign it is negative: 25 = −25 dB (up to 6 it is taken as typed, a + makes it positive) |
+| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (double click = default). With Shift, Ctrl or Cmd held the line and the knobs move a tenth as far, the knobs with the wheel too. Typed without a sign it is negative: 25 = −25 dB (up to 6 it is taken as typed, a + makes it positive) |
 | Knee | 0–24 dB (0 = hard knee), default 6 dB |
 | Ratio | 1.5:1, 2:1, 4:1, 8:1 |
 | Attack / Release | 0.1–100 ms / 1–500 ms |
@@ -168,6 +168,7 @@ New:
   threshold line, the traces, the meter bars and the knobs, some of them at 1.2 : 1 before, all have 3 : 1 or more in both themes.
 - UI Scale 75 – 200 % in the gear menu. Nothing opens larger than the screen.
 - A bar at the bottom explains in Korean what the mouse is over. It replaces the English tooltips.
+- Shift, Ctrl or Cmd held while the wheel turns is fine movement too, a tenth of the way.
 - The gain reduction is written once. The graph used to show the value of that moment and the meter the highest of the last
   1.5 s, two different numbers side by side. The meter's stays, large; its place in the graph no longer covers the newest second.
 - Beyond 24 dB of gain reduction the scale of the curve and of the bar goes to 48 or 96 dB. Both used to stand still at 24.
