@@ -249,7 +249,7 @@ class MeterView : public juce::Component
 {
 public:
     void setValues (const float* inDb, const float* outDb, float grDb, bool stereo, float dtSeconds, double nowMs);
-    void setGrRange (float dB) { grRange = dB; }        // before setValues()
+    void setGrRange (float dB) { if (! juce::exactlyEqual (std::exchange (grRange, dB), dB)) repaint(); }
     void setBypassed (bool);
     void setLook (bool simple, float text);   // Simple: the gain reduction as a headline over the bars
     void paint (juce::Graphics&) override;
@@ -295,6 +295,7 @@ public:
     juce::String hintFor (juce::Component*) const;
 
     std::function<void (float)> onScaleChanged;
+    void setShownScale (float chosen, float used);   // the editor: a chosen scale the screen has no room for is said in the bar
 
     hanami::ViewId getShownView() const noexcept { return shown; }
     /** What only the Full view shows, is not at its default and does something to the sound just now. */
@@ -344,6 +345,8 @@ private:
     void followView();
     void placeListenMark (int listen);
     void refreshHint();
+    juce::String notice;                                        // stands in the bar at the bottom for a while, whatever the mouse is over
+    double noticeUntilMs = 0.0;
     void layoutSimple (juce::Rectangle<int>);
     void layoutFull (juce::Rectangle<int>);
     int titleRight() const;

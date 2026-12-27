@@ -736,7 +736,9 @@ void testDisplays()
         expect ("changing levels: not the highest value of the last 1.5 s in " + String (wrong) + " of " + String (looked) + " updates", wrong == 0);
     }
 
-    // audio in bursts far apart (two blocks of 8192 at 44.1 kHz: 372 ms), then the audio stops
+    // audio in bursts far apart (two blocks of 8192 at 44.1 kHz: 372 ms), then the audio stops; the blocks of a burst arrive
+    // together, or two updates of the window apart
+    for (const int apart : { 0, 2 })
     {
         auto p = std::make_unique<HanamiAudioProcessor>();
         p->setPlayConfigDetails (2, 2, kRate, 8192);
@@ -751,26 +753,30 @@ void testDisplays()
         float low[3] { 100.0f, 100.0f, 100.0f }, high[3] { -200.0f, -200.0f, -200.0f };
         for (int burst = 0; burst < 27; ++burst)
         {
+            auto look = [&]
+            {
+                w.tick();
+                if (burst < 3)
+                    return;
+                const float now[] = { v.getMeters().testIn (0), v.getGraph().testLatestIn(), v.getGraph().testLatestGr() };
+                ++seen;
+                dips += now[1] < -20.0f ? 1 : 0;
+                for (int k = 0; k < 3; ++k) { low[k] = jmin (low[k], now[k]); high[k] = jmax (high[k], now[k]); }
+            };
             for (int b = 0; b < 2; ++b)
             {
                 for (int i = 0; i < 8192; ++i, ++pos)
                     for (int c = 0; c < 2; ++c)
                         buf.setSample (c, i, 0.25f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * pos / kRate));
                 p->processBlock (buf, midi);
+                for (int t = 0; b == 0 && t < apart; ++t)
+                    look();
             }
             audio += 2 * 8192 * 1000.0 / kRate;
             while (w.ms + 1000.0 / 60.0 <= audio)
-            {
-                w.tick();
-                if (burst < 3)
-                    continue;
-                const float now[] = { v.getMeters().testIn (0), v.getGraph().testLatestIn(), v.getGraph().testLatestGr() };
-                ++seen;
-                dips += now[1] < -20.0f ? 1 : 0;
-                for (int k = 0; k < 3; ++k) { low[k] = jmin (low[k], now[k]); high[k] = jmax (high[k], now[k]); }
-            }
+                look();
         }
-        expect ("a steady tone in bursts 372 ms apart: IN bar " + String (low[0], 1) + " .. " + String (high[0], 1) + ", IN trace " + String (low[1], 1) + " .. " + String (high[1], 1)
+        expect ("a steady tone in bursts 372 ms apart, " + String (apart == 0 ? "all at once" : "each over three updates") + ": IN bar " + String (low[0], 1) + " .. " + String (high[0], 1) + ", IN trace " + String (low[1], 1) + " .. " + String (high[1], 1)
                     + ", GR trace " + String (low[2], 1) + " .. " + String (high[2], 1) + " dB; at the floor " + String (100 * dips / jmax (1, seen)) + " % of the time",
                 high[0] - low[0] < 0.3f && high[1] - low[1] < 0.3f && high[2] - low[2] < 0.3f);
         w.tick (150);
@@ -928,6 +934,19 @@ void testScreen()
         const auto bad = probe::collisions (probe::shoot (*w.ed, 1.0f, used));
         expect ("  ... everything in its place " + bad.joinIntoString (" / "), bad.isEmpty());
         w.tick (3);
+        // a chosen scale that does not fit: the bar at the bottom says so for a while
+        {
+            auto& bar = w.view->getHintLabel();
+            const auto said = bar.getText(), chosen = String (roundToInt (c.scale * 100.0f)) + " %";
+            const float saidScale = said.upToFirstOccurrenceOf ("%", false, false).retainCharacters ("0123456789").getFloatValue();
+            const float width12 = 1.12f * hanami::textWidth (bar.getFont(), said);
+            w.tick (400);
+            if (used < c.scale - 0.004f)
+                expect ("  ... the bar says so: " + said, std::abs (saidScale - 100.0f * used) < 1.0f && said.contains (chosen) && width12 <= (float) bar.getWidth() && bar.getText() != said
+                                                              && bar.getText() == w.view->hintFor (nullptr));
+            else
+                expect ("  ... nothing to say about that", said == w.view->hintFor (nullptr) && bar.getText() == said);
+        }
         w.close();
         w.open();
         MemoryBlock mb;
@@ -955,9 +974,13 @@ void testScreen()
         expect ("  ... then the height too (" + String (proc->uiWidth) + " x " + String (proc->uiHeight) + ")", proc->uiWidth == 1000 && proc->uiHeight == 620);
         // another scale picked in the open window
         theme->setScale (2.0f);
-        expect ("200 % picked there: " + String (w.ed->getWidth()) + " x " + String (w.ed->getHeight()) + ", inside the screen", w.ed->getWidth() <= 1366 && w.ed->getHeight() <= 648);
+        w.tick();
+        expect ("200 % picked there: " + String (w.ed->getWidth()) + " x " + String (w.ed->getHeight()) + ", inside the screen, and the bar says why",
+                w.ed->getWidth() <= 1366 && w.ed->getHeight() <= 648 && w.view->getHintLabel().getText().contains ("200 %"));
         theme->setScale (1.0f);
-        expect ("  ... and back to 100 %: 1000 x 620", w.ed->getWidth() == 1000 && w.ed->getHeight() == 620);
+        w.tick();
+        expect ("  ... and back to 100 %: 1000 x 620, nothing more to say",
+                w.ed->getWidth() == 1000 && w.ed->getHeight() == 620 && w.view->getHintLabel().getText() == w.view->hintFor (nullptr));
     }
     Editor::setWorkAreaForTesting (large);
     theme->setScale (1.0f);

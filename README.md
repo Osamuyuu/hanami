@@ -28,7 +28,7 @@
 2. **Ratio**로 누르는 세기를, **Harmonics**로 배음의 양을 고릅니다.
 3. **Auto Gain**을 켜고 **Bypass**를 켰다 껐다 하며 비교합니다. 크기가 비슷해지니 소리가 어떻게 달라졌는지만 들을 수 있습니다. 너무 눌린 것 같으면 **Mix**를 내립니다.
 
-노브 더블클릭 = 기본값, Shift + 드래그 = 미세 조절, 숫자 칸 더블클릭 = 직접 입력. 컨트롤 위에 마우스를 올리면 맨 아래 줄에 설명이 나옵니다.
+노브 더블클릭 = 기본값, Shift(또는 Ctrl / Cmd) + 드래그 = 미세 조절, 숫자 칸 더블클릭 = 직접 입력. 컨트롤 위에 마우스를 올리면 맨 아래 줄에 설명이 나옵니다.
 
 ## 다운로드 / Download
 
@@ -71,22 +71,22 @@ No compression, no harmonics.
 
 | | |
 |---|---|
-| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (Shift = fine, double click = default). Shift + drag is a tenth as far on the knobs too |
+| Threshold | +6 … −80 dB; the threshold line in the graph can be dragged (double click = default). With Shift, Ctrl or Cmd held the line and the knobs move a tenth as far. Typed without a sign it is negative: 25 = −25 dB (up to 6 it is taken as typed, a + makes it positive) |
 | Knee | 0–24 dB (0 = hard knee), default 6 dB |
 | Ratio | 1.5:1, 2:1, 4:1, 8:1 |
 | Attack / Release | 0.1–100 ms / 1–500 ms |
 | Mix | dry / wet 0–100 % (parallel compression); the dry signal is delayed by the plug-in latency, so the two add up in phase |
 | Gain | −12 … +12 dB, applied after the mix |
-| Auto Gain | matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level. The amount follows the loudest recent audio: up within about 0.3 s of a loud entrance, down over 10 to 25 s of the quiet that follows (see *How it works*) |
+| Auto Gain | matches the K-weighted loudness of the compressed signal to the input, so turning Mix keeps the level. The amount follows the loudest recent audio: up within about 0.3 s of a loud entrance, down over 10 to 25 s of the quiet that follows (see *How it works*). 0 to +24 dB; the readout adds (max) when the match would need more |
 | Harmonics | 2nd–5th: 5 / 3 / 2 / 0.5 % at 12 dB of gain reduction, proportional to it, no further growth above 20 dB; they are part of the compressed signal, so lowering Mix thins them out. The Harmonics knob scales them, 0–200 % (100 % = these amounts, 0 % = a plain compressor) |
 | A / B | two sets of settings to switch between, *Copy to B / A*; both are saved with the project. Bypass and Listen are not part of a slot |
-| Undo / Redo | one step (up to 100) for each knob move, Ratio or Auto Gain click, typed value, threshold drag and A / B switch. Moves of the same control less than 0.4 s apart count as one step (a run of mouse-wheel notches, two Ratio buttons one straight after the other). A step sets back the control it was about and nothing else, whatever the host has moved meanwhile; an A / B step sets them all. Bypass, Listen and automation played by the host are not recorded |
+| Undo / Redo | one step (up to 100) for each knob move, Ratio or Auto Gain click, typed value, threshold drag, A / B switch and copy. Moves of the same control less than 0.4 s apart count as one step (a run of mouse-wheel notches, two Ratio buttons one straight after the other). A step sets back the control it was about and nothing else, whatever the host has moved meanwhile; an A / B step sets them all, a copy step brings back what the other slot held and moves no control. Bypass, Listen and automation played by the host are not recorded |
 | Listen | Off / Delta (output minus input: what the plug-in changes) / Harmonics (only the generated harmonics). For checking by ear: never saved, a project always opens with it Off |
 | Bypass | button in the editor for the plug-in's bypass parameter (latency-compensated); while it is on, the gain reduction is drawn in grey |
-| Display | the last 6 s of input level, output level and gain reduction (blue, hanging from the top edge, with a scale of its own at the right); IN · GR · OUT meters. The number above a meter and the thin mark on its bar are the highest value of the last 1.5 s; a level above 0 dBFS is written white on red |
+| Display | the last 6 s of input level, output level and gain reduction (blue, hanging from the top edge, with a scale of its own at the right: to 24 dB, or to 48 or 96 dB while there is more than that in the picture); IN · GR · OUT meters, the GR bar with the same scale. The number above a meter and the thin mark on its bar are the highest value of the last 1.5 s; a level that has reached 0 dBFS is written white on red, bypassed or not |
 | Simple / Full | the switch beside the gear: the six controls of the table at the top, large and with captions in Korean, or everything. It changes the window only, never the sound, the settings or the project. In Simple the button reads `Full (2)` when Knee, Attack, Release or Listen are not at their defaults and have an effect just now (not while bypassed; the first three not at Mix 0 %), and the bar at the bottom lists them while the mouse is on it; a Listen mode is marked in the header as well, one click on the mark ends it |
 | Hints | the bar at the bottom explains in Korean what the mouse is over |
-| UI Scale | 75 / 100 / 125 / 150 / 200 %, from the gear button, for every window; the size saved with a project does not depend on it |
+| UI Scale | 75 / 100 / 125 / 150 / 200 %, from the gear button, for every window; the size saved with a project does not depend on it. Nothing opens larger than the screen: the window gets smaller first, then the scale (the bar at the bottom says so); the project's size and the chosen scale stay saved |
 | Themes | Sakura (white & pink, the default) or Dark (the look of Tamer), from the gear button. The last line of that menu is the version that is running |
 
 Theme, UI Scale and Simple / Full belong to the computer, not to the project; every open window follows.
@@ -120,31 +120,33 @@ Theme, UI Scale and Simple / Full belong to the computer, not to the project; ev
 5. Mix cross-fades the latency-aligned input and the (auto-gained) compressed signal; Gain comes last.
 6. Listen Delta subtracts the latency-aligned input (times Gain) from that output. Listen Harmonics leaves the
    compressed signal out inside the compressor, so only the generated part goes through the same Mix / Gain
-   path; the Auto Gain measurement is held meanwhile.
+   path; the Auto Gain measurement goes on with the whole compressed signal meanwhile.
 7. An Inf or NaN sample in the input is treated as silence, and samples beyond ±32 (+30 dBFS) are limited
    to that before the compressor and the loudness measurement (the dry path is not limited).
 
 `tests/check_hanami.py` measures the built plug-in in a host (`HanamiHost`): static curve, knee widths 0 / 12 / 24 dB,
 ratios, harmonic amounts at 6 / 12 / 20 / 26 dB of gain reduction and at two input levels, aliasing,
-attack / release, gain, bypass, transparency and latency, dry / wet mix, auto gain (also at Mix 50 %, and how its amount
+attack / release, gain, bypass (bit for bit), transparency and latency, dry / wet mix, auto gain (also at Mix 50 %, and how its amount
 rises and falls), stereo link, silence and extreme settings, host block sizes (64, 100 and random against 512), folders
 with a Hangul name, text typed into a host's own field, units, sample rates, the plug-in state, the latency figure,
 Inf / NaN / oversized input samples, a host reset between two renders (VST3: JUCE's VST3 hosting, which `HanamiHost`
 uses, calls the plug-in's `reset()` and then prepares it again, so this does not show what `reset()` does on its
 own; Audio Unit: JUCE's Audio Unit hosting has no reset of its own, so `HanamiHost` calls `AudioUnitReset`, which
 JUCE's Audio Unit wrapper hands to the plug-in's `reset()` alone), the reported tail, the Harmonics amount
-(0 / 50 / 100 / 200 %, aliasing at 200 %), Listen (Delta + input = output, harmonics only, Auto Gain held)
+(0 / 50 / 100 / 200 %, aliasing at 200 %), Listen (Delta + input = output, harmonics only, Auto Gain going on meanwhile)
 and, given a 1.1.1 build as a fourth argument, sample-for-sample equality with 1.1.1 at the default settings
 and state exchange in both directions.
 `HanamiUiShot` calls `reset()` directly (between two renders at five settings; right after Bypass is switched on,
 while the audio runs and after it has stopped, on both sides of the half-second limit described under 1.2.0 with
 blocks of 512 and of 32768 samples, and after an earlier reset with no audio since), renders the editor and runs
-the interaction tests on a simulated clock (knobs, buttons, threshold line, Undo / Redo including the 0.4 s limit and
+the interaction tests on a simulated clock (knobs, buttons, threshold line, Undo / Redo including the 0.4 s limit, copies and
 a host that moves parameters meanwhile, A / B and telling the host about it, Listen, Bypass, value boxes ended with
-Enter, Esc and a click elsewhere, keyboard focus, hints, menu, displays when the window opens, layout at the smallest
-and largest window, state, parameter values that are not numbers) without putting a window on the desktop. It operates the
+Enter, Esc and a click elsewhere, numbers the way people type them, the wheel in whole notches and in small parts, the
+other mouse buttons, keyboard focus, hints, menu, held peaks, audio that arrives in bursts, reductions beyond the scale, a
+damaged or locked settings file, displays when the window opens, layout at the smallest and largest window and on small
+screens, state, parameter values that are not numbers) without putting a window on the desktop. It operates the
 two views (the switch, also while a value is typed or a knob is held; every control of Simple; the count on `Full`; UI Scale)
-and measures them on the picture: the height of every text and its contrast against what is behind it, the traces, meters
+and measures them on the picture: the size of every text (em px) and its contrast against what is behind it, the traces, meters
 and knobs against their background, and at six window sizes and five scales that no text is cut off, shortened or covered;
 `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a temp folder. CI runs
 the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI test on both and the
@@ -159,19 +161,43 @@ New:
 
 - Two views, switched beside the gear: Simple (the default) shows the graph, the meters and the six controls one turns every
   time, large and with captions; Full shows everything, arranged as before. The choice is kept per computer.
-- UI Scale 75 – 200 % in the gear menu.
+- Larger letters. At 100 % and in em px, what a text program calls "15 px": names and values had 11 px, they have 14 or more in
+  Full and 18 and 20 or more in Simple; the smallest text went from 9.4 to 12.5 px (13 in Simple). The window has grown with them: a new
+  one has 1060 x 688, the smallest 900 x 596, and a project saved smaller than that opens at 900 x 596.
+- Easier to read, measured on the picture of the window: the lowest contrast of a text went from 3.1 : 1 (Sakura) to 4.8 : 1, and the
+  threshold line, the traces, the meter bars and the knobs, some of them at 1.2 : 1 before, all have 3 : 1 or more in both themes.
+- UI Scale 75 – 200 % in the gear menu. Nothing opens larger than the screen.
 - A bar at the bottom explains in Korean what the mouse is over. It replaces the English tooltips.
-- Easier to read, measured on the picture of the window: the smallest text went from 12.5 to 13.5 px (14 px in Simple), the
-  lowest contrast of a text from 3.1 : 1 (Sakura) to 4.8 : 1, and the threshold line, the traces, the meter bars and the
-  knobs, some of them at 1.2 : 1 before, all have 3 : 1 or more in both themes.
 - The gain reduction is written once. The graph used to show the value of that moment and the meter the highest of the last
   1.5 s, two different numbers side by side. The meter's stays, large; its place in the graph no longer covers the newest second.
+- Beyond 24 dB of gain reduction the scale of the curve and of the bar goes to 48 or 96 dB. Both used to stand still at 24.
+- `(max)` beside the Auto Gain amount when 24 dB are not enough.
 
-Fixed (reproduced on 1.2.1):
+Fixed (reproduced on 1.2.1 or shown by a test that fails with its code):
 
+- *Copy to B / A* was no Undo step: the settings it wrote over were gone, and Undo took back something else.
+- `25` typed for Threshold became +6 dB, which switches the compressor off; it is −25 dB now. Full-width digits and signs are read,
+  and only the first number in a text counts (`1/3` was 13).
+- The numbers over the meters were not always the highest value of the last 1.5 s: when a peak ran out they fell to the level of
+  that moment, whatever else had been higher in between.
+- A touchpad, or a wheel without notches, moved a knob much further than a mouse wheel: each of its many small messages counted
+  for at least one step of the value. The right and the middle button turned knobs and clicked buttons. Ctrl / Cmd + drag was fine on the knobs but not on
+  the threshold line.
+- Graph and meters fell to the floor between bursts of audio more than 250 ms apart (very large buffers).
+- A level of exactly 0 dBFS was not marked red.
+- A damaged settings file, or one another program held open at that moment, switched open windows to Sakura.
 - Windows: with a settings file that cannot be written every change of the theme held the window up for a second.
+- Auto Gain stood still while Listen was at Harmonics: the harmonics were too quiet, and after a change of Threshold meanwhile the
+  output was too loud for a moment when Listen went back to Off.
+- Bypass was off by the last bit in a few percent of the samples.
+- The plug-in's one program had no name.
+- `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a prompt. From
+  folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path, `( , ; =` in a path without a blank, `@`
+  in one with a blank) the scripts say so before the prompt, and what to do, instead of "in use". A path that is too long to
+  copy from is refused before the installed version is touched.
 
-The sound, the parameters and saved projects are the same as before.
+The output is that of 1.2.1 bit for bit, except with Bypass on (now exactly the input) and with Listen at Harmonics while Auto
+Gain is on. Parameters and saved projects are the same as before.
 
 ## Changes in 1.2.1
 

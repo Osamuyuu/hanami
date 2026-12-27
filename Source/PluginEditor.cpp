@@ -1003,8 +1003,22 @@ juce::String MainView::hintFor (juce::Component* c) const
     return ko (u8"컨트롤 위에 마우스를 올리면 설명이 나옵니다. 더블클릭 = 기본값, Shift + 드래그 = 미세 조절");
 }
 
+void MainView::setShownScale (float chosen, float used)
+{
+    auto percent = [] (float s) { return juce::String (juce::roundToInt (100.0f * s)) + " %"; };
+    notice = used < chosen - 0.004f ? ko (u8"화면에 다 들어오지 않아 ") + percent (used) + ko (u8"로 줄였습니다. 고른 배율 ") + percent (chosen) + ko (u8"는 그대로 저장됩니다")
+                                    : juce::String();
+    noticeUntilMs = 0.0;
+    refreshHint();
+}
+
 void MainView::refreshHint()
 {
+    if (notice.isNotEmpty())
+    {
+        hintLabel.setText (notice, juce::dontSendNotification);
+        return;
+    }
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
     hintLabel.setText (hintFor (under != nullptr && isParentOf (under) ? under : nullptr), juce::dontSendNotification);
 }
@@ -1025,7 +1039,8 @@ void MainView::tick (double now)
     lastBlocks = blocks;
     if (fresh)
     {
-        patienceMs = juce::jlimit (250.0, 1000.0, 2.0 * (now - lastFreshMs));
+        // (it shrinks slowly: the blocks of one burst may arrive in two or three updates)
+        patienceMs = juce::jlimit (250.0, 1000.0, juce::jmax (2.0 * (now - lastFreshMs), 0.9 * patienceMs));
         lastFreshMs = now;
     }
     const bool update = fresh || now - lastFreshMs >= patienceMs;
@@ -1056,6 +1071,13 @@ void MainView::tick (double now)
     autoGainValue.setText (signedDbText (proc.autoGainDb.load()) + (proc.autoGainAtMax.load() ? " (max)" : ""), juce::dontSendNotification);
     autoGainValue.setColour (juce::Label::textColourId, on ? pal().accentText : pal().textDim);
 
+    if (notice.isNotEmpty())                    // stays for five seconds from the first update that shows it
+    {
+        if (noticeUntilMs <= 0.0)
+            noticeUntilMs = now + 5000.0;
+        else if (now >= noticeUntilMs)
+            notice.clear();
+    }
     refreshHint();
 
     // about once a second: a theme or scale picked in another copy of the plug-in that does not share this one's memory
@@ -1354,8 +1376,10 @@ juce::Rectangle<int> HanamiAudioProcessorEditor::workArea() const
 {
     if (! workAreaForTesting.isEmpty())
         return workAreaForTesting;
-    const auto& displays = juce::Desktop::getInstance().getDisplays();
-    const auto* display = isShowing() ? displays.getDisplayForRect (getScreenBounds()) : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+    auto& desktop = juce::Desktop::getInstance();
+    const auto& displays = desktop.getDisplays();
+    const auto* display = isShowing() ? displays.getDisplayForRect (getScreenBounds())
+                                      : displays.getDisplayForPoint (desktop.getMainMouseSource().getScreenPosition());
     if (display == nullptr)
         display = displays.getPrimaryDisplay();
     return display != nullptr ? display->userBounds.toNearestInt() : juce::Rectangle<int>();
@@ -1386,6 +1410,7 @@ void HanamiAudioProcessorEditor::applyScale (float s)
     given = { getWidth(), getHeight() };
     placing = false;
     resized();
+    view.setShownScale (s, scale);
 }
 
 void HanamiAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().bg); }
