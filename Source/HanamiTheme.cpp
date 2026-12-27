@@ -185,46 +185,41 @@ void ThemeManager::setSettingsFileForTesting (const juce::File& f)
     settingsFileOverride() = f;
 }
 
-ThemeId ThemeManager::loadSaved()
+std::optional<ThemeManager::Choices> ThemeManager::readFile()
 {
     const auto file = getSettingsFile();
     if (! file.existsAsFile())
-        return ThemeId::Sakura;
+        return {};
     juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
-}
-
-float ThemeManager::loadSavedScale()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return 1.0f;
-    juce::PropertiesFile props (file, settingsOptions());
+    if (! props.isValidFile())
+        return {};
+    Choices c;
+    c.theme = props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
+    c.view = props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
     const float s = (float) props.getDoubleValue ("scale", 1.0);
     for (float k : kScales)
-        if (std::abs (s - k) < 0.01f)
-            return k;
-    return 1.0f;      // anything else (a damaged file) is 100 %
+        if (std::abs (s - k) < 0.01f)       // (anything else, "nan" too, is 100 %)
+            c.scale = k;
+    return c;
 }
 
-ViewId ThemeManager::loadSavedView()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return ViewId::Simple;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
-}
+ThemeId ThemeManager::loadSaved()     { return readFile().value_or (Choices()).theme; }
+float ThemeManager::loadSavedScale()  { return readFile().value_or (Choices()).scale; }
+ViewId ThemeManager::loadSavedView()  { return readFile().value_or (Choices()).view; }
 
 ThemeManager::ThemeManager()
 {
-    gTheme = (int) loadSaved();
-    scale = loadSavedScale();
-    view = loadSavedView();
-    noteFile();
+    const auto c = readFile();
+    const auto start = c.value_or (Choices());
+    gTheme = (int) start.theme;
+    scale = start.scale;
+    view = start.view;
+    if (c.has_value())
+        noteFile();         // (a file that could not be read is looked at again a second later)
 }
 
-// One key at a time, into the file as it is now: what another copy of the plug-in has saved meanwhile stays.
+// One key at a time, into the file as it is now: what another copy of the plug-in has saved meanwhile stays. Where there is
+// nothing to keep (no file, or a damaged one) everything is written.
 void ThemeManager::save (const char* key, const juce::var& value)
 {
     const auto file = getSettingsFile();
@@ -238,6 +233,12 @@ void ThemeManager::save (const char* key, const juce::var& value)
     if (canSave)
     {
         juce::PropertiesFile props (file, settingsOptions());
+        if (! file.existsAsFile() || ! props.isValidFile())
+        {
+            props.setValue ("theme", themeName (currentTheme()));
+            props.setValue ("scale", (double) scale);
+            props.setValue ("view", viewName (view));
+        }
         props.setValue (key, value);
         props.saveIfNeeded();
     }
@@ -258,16 +259,16 @@ void ThemeManager::syncWithFile()
     const auto size = file.existsAsFile() ? file.getSize() : -1;
     if (t == fileTime && size == fileSize)
         return;
+    const auto saved = readFile();
+    if (! saved.has_value())
+        return;             // gone, damaged, half written or held by another program: the window stays as it is, the next look decides
     fileTime = t;
     fileSize = size;
-    const auto saved = loadSaved();
-    const auto savedScale = loadSavedScale();
-    const auto savedView = loadSavedView();
-    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f || savedView != view)
+    if (saved->theme != currentTheme() || std::abs (saved->scale - scale) > 1.0e-4f || saved->view != view)
     {
-        gTheme = (int) saved;
-        scale = savedScale;
-        view = savedView;
+        gTheme = (int) saved->theme;
+        scale = saved->scale;
+        view = saved->view;
         sendSynchronousChangeMessage();
     }
 }

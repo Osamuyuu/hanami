@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace hanami
@@ -59,6 +61,7 @@ public:
     /** Picks up what another copy of the plug-in has saved (cheap: looks at the file's time and size first). */
     void syncWithFile();
 
+    /** What the settings file says; what is not in it, or a file that cannot be read, is Sakura, 100 % and Simple. */
     static ThemeId loadSaved();
     static float loadSavedScale();
     static ViewId loadSavedView();
@@ -66,6 +69,8 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    struct Choices { ThemeId theme = ThemeId::Sakura; float scale = 1.0f; ViewId view = ViewId::Simple; };
+    static std::optional<Choices> readFile();     // nothing: there is no file, or it cannot be read just now
     void save (const char* key, const juce::var& value);
     void noteFile();
     float scale = 1.0f;
