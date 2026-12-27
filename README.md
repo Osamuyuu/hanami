@@ -147,7 +147,7 @@ damaged or locked settings file, displays when the window opens, layout at the s
 screens, state, parameter values that are not numbers) without putting a window on the desktop. It operates the
 two views (the switch, also while a value is typed or a knob is held; every control of Simple; the count on `Full`; UI Scale)
 and measures them on the picture: the size of every text (em px) and its contrast against what is behind it, the traces, meters
-and knobs against their background, and at six window sizes and five scales that no text is cut off, shortened or covered;
+and knobs against their background, and at seven window sizes and five scales that no text is cut off, shortened or covered;
 `tests/check_install_bat.py` runs the Windows installer scripts on copies that install into a temp folder. CI runs
 the measurements on macOS (VST3 and AU) and on Windows (VST3), `auval` on macOS, the UI test on both and the
 installer test on Windows; a failure in any of them stops the release. The macOS build is checked for both
@@ -164,8 +164,9 @@ New:
 - Larger letters. At 100 % and in em px, what a text program calls "15 px": names and values had 11 px, they have 14 or more in
   Full and 18 and 20 or more in Simple; the smallest text went from 9.4 to 12.5 px (13 in Simple). The window has grown with them: a new
   one has 1060 x 688, the smallest 900 x 596, and a project saved smaller than that opens at 900 x 596.
-- Easier to read, measured on the picture of the window: the lowest contrast of a text went from 3.1 : 1 (Sakura) to 4.8 : 1, and the
-  threshold line, the traces, the meter bars and the knobs, some of them at 1.2 : 1 before, all have 3 : 1 or more in both themes.
+- Easier to read, measured on the picture of the window: the lowest contrast of a text (greyed-out buttons aside) went from 3.1 : 1
+  (Sakura) to 4.8 : 1, and the threshold line, the traces, the meter bars and the knobs, some of them at 1.2 : 1 before, all have
+  3 : 1 or more in both themes.
 - UI Scale 75 – 200 % in the gear menu. Nothing opens larger than the screen.
 - A bar at the bottom explains in Korean what the mouse is over. It replaces the English tooltips.
 - Shift, Ctrl or Cmd held while the wheel turns is fine movement too, a tenth of the way.
