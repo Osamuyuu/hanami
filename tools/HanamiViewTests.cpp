@@ -159,6 +159,14 @@ void savePng (Component& c, const String& path)
 String nameOf (ThemeId t) { return hanami::themeName (t); }
 String nameOf (ViewId v) { return hanami::viewName (v); }
 
+// Every layout has room for letters that are wider than Malgun Gothic's at the same size. (A Mac's window is measured in its
+// own font, whose Korean letters are 5 % narrower.)
+#if JUCE_MAC
+constexpr float kWiderLetters = 1.0f;
+#else
+constexpr float kWiderLetters = 1.12f;
+#endif
+
 const char* knobIds[] = { "thresh", "knee", "attack", "release", "harm", "mix", "gain" };   // MainView::getKnob (0 .. 6)
 
 //==============================================================================
@@ -939,7 +947,7 @@ void testScreen()
             auto& bar = w.view->getHintLabel();
             const auto said = bar.getText(), chosen = String (roundToInt (c.scale * 100.0f)) + " %";
             const float saidScale = said.upToFirstOccurrenceOf ("%", false, false).retainCharacters ("0123456789").getFloatValue();
-            const float width12 = 1.12f * hanami::textWidth (bar.getFont(), said);
+            const float width12 = kWiderLetters * hanami::textWidth (bar.getFont(), said);
             w.tick (400);
             if (used < c.scale - 0.004f)
                 expect ("  ... the bar says so: " + said, std::abs (saidScale - 100.0f * used) < 1.0f && said.contains (chosen) && width12 <= (float) bar.getWidth() && bar.getText() != said
@@ -1176,6 +1184,41 @@ void testLook()
             say (found);
     }
 
+    // Letters and digits stand in the middle of a line, on a Mac too, whose font has them higher in it. (Here Arial stands in for that font.)
+    {
+        // the middle of what is drawn of "H0" under the middle of its box, in em
+        auto belowMiddle = [] (const Font& f)
+        {
+            Image im (Image::RGB, 300, 200, true, SoftwareImageType());
+            {
+                Graphics g (im);
+                g.fillAll (Colours::white);
+                g.setColour (Colours::black);
+                g.setFont (f);
+                g.drawText ("H0", 0, 0, 300, 200, Justification::centred, false);
+            }
+            int top = 200, bottom = 0;
+            for (int y = 0; y < 200; ++y)
+                for (int x = 0; x < 300; ++x)
+                    if (im.getPixelAt (x, y).getBrightness() < 0.5f)
+                    {
+                        top = jmin (top, y);
+                        bottom = jmax (bottom, y + 1);
+                    }
+            return (0.5f * (float) (top + bottom) - 100.0f) / f.getHeightInPoints();
+        };
+        for (const bool bold : { false, true })
+        {
+            const auto options = FontOptions ("Arial", 100.0f, bold ? Font::bold : Font::plain);
+            const Font raw (options), centred (hanami::withCapitalsCentred (options)), own = hanami::uiFont (100.0f, bold);
+            const float a = belowMiddle (raw), b = belowMiddle (centred), c = belowMiddle (own);
+            expect (String (bold ? "bold" : "plain") + ": capitals and digits under the middle of the line by " + String (c, 3) + " em, another font's by " + String (a, 3) + ", centred "
+                        + String (b, 3) + " (height " + String (centred.getHeightInPoints() - raw.getHeightInPoints(), 3) + ", width " + String (hanami::textWidth (centred, "HANAMI") - hanami::textWidth (raw, "HANAMI"), 3) + ")",
+                    std::abs (c - 0.067f) < 0.02f && a < 0.03f && std::abs (b - c) < 0.02f && std::abs (centred.getHeightInPoints() - raw.getHeightInPoints()) < 0.01f
+                        && std::abs (centred.getHeight() - raw.getHeight()) < 0.01f && std::abs (hanami::textWidth (centred, "HANAMI") - hanami::textWidth (raw, "HANAMI")) < 0.1f);
+        }
+    }
+
     auto proc = makeProcessor();
     setP (*proc, "thresh", -30.0f);
     Window w (*proc);
@@ -1183,17 +1226,18 @@ void testLook()
     struct Size { int w, h; };
     const Size smallest { HanamiAudioProcessorEditor::kMinWidth, HanamiAudioProcessorEditor::kMinHeight },
                largest { HanamiAudioProcessorEditor::kMaxWidth, HanamiAudioProcessorEditor::kMaxHeight }, usual { kDefaultW, kDefaultH };
-    auto everythingOn = [&] (bool on)
+    auto everything = [] (Window& win, bool on)
     {
-        setP (*proc, "knee", on ? 24.0f : 6.0f);
-        setP (*proc, "attack", on ? 100.0f : 10.0f);
-        setP (*proc, "release", on ? 500.0f : 100.0f);
-        setP (*proc, "listen", on ? 2.0f : 0.0f);
-        setP (*proc, "autogain", on ? 1.0f : 0.0f);
-        setP (*proc, "gain", on ? -12.0f : 0.0f);
-        setP (*proc, "harm", on ? 200.0f : 100.0f);
-        w.tick();
+        setP (win.proc, "knee", on ? 24.0f : 6.0f);
+        setP (win.proc, "attack", on ? 100.0f : 10.0f);
+        setP (win.proc, "release", on ? 500.0f : 100.0f);
+        setP (win.proc, "listen", on ? 2.0f : 0.0f);
+        setP (win.proc, "autogain", on ? 1.0f : 0.0f);
+        setP (win.proc, "gain", on ? -12.0f : 0.0f);
+        setP (win.proc, "harm", on ? 200.0f : 100.0f);
+        win.tick();
     };
+    auto everythingOn = [&] (bool on) { everything (w, on); };
 
     for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
         for (const auto view : { ViewId::Simple, ViewId::Full })
@@ -1251,24 +1295,37 @@ void testLook()
 
     say ("every size and scale:");
     const Size sizes[] = { smallest, { 920, 596 }, usual, { 1400, 896 }, largest, { smallest.w, largest.h }, { largest.w, smallest.h } };
+    auto atEverySize = [&] (Window& win, const String& what)
+    {
+        for (const bool on : { false, true })
+        {
+            everything (win, on);
+            for (const auto& s : sizes)
+            {
+                win.size (s.w, s.h);
+                win.play (sine (on ? 1.6f : 0.25f), 0.1);
+                if (on)
+                {
+                    win.proc.autoGainDb.store (24.0f);         // the longest text it can have
+                    win.proc.autoGainAtMax.store (true);
+                    win.tick();
+                }
+                expectClean (win, what + " " + String (s.w) + " x " + String (s.h) + (on ? ", everything on" : ""));
+            }
+        }
+    };
     for (const auto view : { ViewId::Simple, ViewId::Full })
     {
         theme->setView (view);
-        for (const bool on : { false, true })
+        atEverySize (w, nameOf (view));
         {
-            everythingOn (on);
-            for (const auto& s : sizes)
-            {
-                w.size (s.w, s.h);
-                w.play (sine (on ? 1.6f : 0.25f), 0.1);
-                if (on)
-                {
-                    proc->autoGainDb.store (24.0f);         // the longest text it can have
-                    proc->autoGainAtMax.store (true);
-                    w.tick();
-                }
-                expectClean (w, nameOf (view) + " " + String (s.w) + " x " + String (s.h) + (on ? ", everything on" : ""));
-            }
+            // the same with the wider letters of a Mac
+            hanami::setFontStretchForTesting (kWiderLetters);
+            auto other = makeProcessor();
+            setP (*other, "thresh", -80.0f);
+            Window wide (*other);
+            atEverySize (wide, nameOf (view) + ", letters " + String (kWiderLetters, 2) + " times as wide,");
+            hanami::setFontStretchForTesting (1.0f);
         }
         for (const float scale : { 0.75f, 1.25f, 1.5f, 2.0f })
         {
@@ -1322,8 +1379,8 @@ void testLook()
         theme->setTheme (ThemeId::Sakura);
         const float room = (float) v.getHintLabel().getWidth() - 10.0f;
         expect (nameOf (view) + ": everything has a hint of its own (without: " + String (without) + ")", without == 0);
-        expect ("  the longest fits the smallest window, also in letters 12 % wider, the Mac's (" + String (widest * 1.12f, 0) + " of " + String (room, 0) + " px): " + longest,
-                widest * 1.12f <= room);
+        expect ("  the longest fits the smallest window, in letters " + String (kWiderLetters, 2) + " times as wide (" + String (widest * kWiderLetters, 0) + " of " + String (room, 0) + " px): " + longest,
+                widest * kWiderLetters <= room);
     }
 }
 

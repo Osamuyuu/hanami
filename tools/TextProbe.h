@@ -69,8 +69,22 @@ public:
                             m.emplace ((int) *g, (juce::juce_wchar) c);
             keep.push_back (face);
         }
-        const auto it = m.find (glyph);
-        return it != m.end() ? it->second : (juce::juce_wchar) '?';
+        if (const auto it = m.find (glyph); it != m.end())
+            return it->second;
+
+        // a font may have a second shape of a character for Korean text: the characters once more, as they come out within a word
+        for (auto [from, to] : { std::pair { 0x20, 0x7e }, std::pair { 0x2010, 0x2044 } })
+            for (int c = from; c <= to; ++c)
+                for (const juce::juce_wchar beside : { (juce::juce_wchar) 'a', (juce::juce_wchar) 0xac00 })
+                    if (face->getNominalGlyphForCodepoint ((juce::juce_wchar) c).value_or (0) != 0)
+                    {
+                        const auto word = juce::String::charToString (beside);
+                        juce::GlyphArrangement line;
+                        line.addLineOfText (f, word + juce::String::charToString ((juce::juce_wchar) c) + word, 0.0f, 0.0f);
+                        if (line.getNumGlyphs() == 3)
+                            m.emplace (line.getGlyph (1).getGlyphIndex(), (juce::juce_wchar) c);
+                    }
+        return m.emplace (glyph, (juce::juce_wchar) '?').first->second;
     }
 
 private:
@@ -149,18 +163,25 @@ public:
             const auto ink = face->getGlyphBounds (glyphs[i]);
             if (ink.isEmpty())
                 continue;
-            const auto placed = (ink * em).withPosition (ink.getX() * em * font.getHorizontalScale() + positions[i].x, ink.getY() * em + positions[i].y)
+            const float wide = em * font.getHorizontalScale();
+            const auto placed = juce::Rectangle<float> (ink.getX() * wide + positions[i].x, ink.getY() * em + positions[i].y, ink.getWidth() * wide, ink.getHeight() * em)
                                     .transformedBy (all);
             x.box = any ? x.box.getUnion (placed) : placed;
             any = true;
         }
+        const auto start = positions.empty() ? juce::Point<float>() : positions[0].transformedBy (all);
         if (! any)
+        {
+            // the blank between two words of a line in two fonts is drawn by itself
+            if (! out->empty() && std::abs (out->back().baseline - start.y) < 0.5f && std::abs (start.x - out->back().box.getRight()) < em * 0.47f)
+                out->back().text << x.text;
             return;
+        }
         x.height = em * std::abs (all.getDeterminant() > 0.0f ? std::sqrt (all.getDeterminant()) : 1.0f);
         x.bold = font.isBold();
         x.colour = now().fill.colour.withMultipliedAlpha (now().alpha);
         x.clip = deviceClip();
-        x.baseline = positions[0].transformedBy (all).y;
+        x.baseline = start.y;
         // one line in two fonts (a character the interface font does not have) is one text
         if (! out->empty())
         {

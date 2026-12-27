@@ -3,6 +3,35 @@
 namespace hanami
 {
 
+namespace { float fontStretch = 1.0f; }
+void setFontStretchForTesting (float stretch) { fontStretch = stretch; }
+
+juce::FontOptions withCapitalsCentred (const juce::FontOptions& options)
+{
+    const juce::Font f (options);
+    const auto face = f.getTypefacePtr();
+    juce::Path capital;
+    if (const auto glyph = face != nullptr ? face->getNominalGlyphForCodepoint ('H') : std::nullopt)
+        face->getOutlineForGlyph ((int) *glyph, capital);
+    if (capital.isEmpty())
+        return options;
+    constexpr float below = 0.064f;         // the middle of Malgun Gothic's H, under the middle of the line; all this in em
+    const float line = f.getHeight() / f.getHeightInPoints(), ascent = 0.5f * (line + capital.getBounds().getHeight()) + below;
+    return options.withAscentOverride (ascent).withDescentOverride (line - ascent);
+}
+
+juce::Font uiFont (float em, bool bold)
+{
+    auto plain = [] (bool b) { return juce::FontOptions (uiTypefaceName(), 15.0f, b ? juce::Font::bold : juce::Font::plain); };
+   #if JUCE_MAC
+    static const juce::FontOptions options[] { withCapitalsCentred (plain (false)), withCapitalsCentred (plain (true)) };
+    const juce::Font f (options[bold ? 1 : 0].withPointHeight (em));
+   #else
+    const juce::Font f (plain (bold).withPointHeight (em));
+   #endif
+    return juce::exactlyEqual (fontStretch, 1.0f) ? f : f.withHorizontalScale (fontStretch);
+}
+
 juce::Path makePetal (float cx, float cy, float length, float angle)
 {
     // petal along +y from the base at (0, 0) to the notched tip at (0, length)

@@ -19,10 +19,14 @@ inline juce::String uiTypefaceName()
 
 /** A font by the size of its letters in em px: what a text program calls "15 px". (JUCE's own font height is ascent +
     descent, 1.33 em in Malgun Gothic and something else in the Mac's font: one number would give letters of two sizes.) */
-inline juce::Font uiFont (float em, bool bold = false)
-{
-    return juce::Font (juce::FontOptions (uiTypefaceName(), em, bold ? juce::Font::bold : juce::Font::plain).withPointHeight (em));
-}
+juce::Font uiFont (float em, bool bold = false);
+
+/** The same font with its capitals and digits as far down in the line as Malgun Gothic has them; size and height of the line
+    stay. A Mac's font has them higher: in buttons and value boxes they stood 2 to 3 px above the middle. */
+juce::FontOptions withCapitalsCentred (const juce::FontOptions&);
+
+/** Letters as much wider as another system's are, for the window test. */
+void setFontStretchForTesting (float);
 
 /** How wide a line of text is. */
 inline float textWidth (const juce::Font& font, const juce::String& text) { return juce::GlyphArrangement::getStringWidth (font, text); }
