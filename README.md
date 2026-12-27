@@ -191,7 +191,7 @@ Fixed (reproduced on 1.2.1 or shown by a test that fails with its code):
 - Windows: with a settings file that cannot be written every change of the theme held the window up for a second.
 - Auto Gain stood still while Listen was at Harmonics: the harmonics were too quiet, and after a change of Threshold meanwhile the
   output was too loud for a moment when Listen went back to Off.
-- Bypass was off by the last bit in a few percent of the samples.
+- Bypass was off by the last bit in part of the samples.
 - The plug-in's one program had no name.
 - `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a prompt. From
   folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path, `( , ; =` in a path without a blank, `@`
