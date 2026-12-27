@@ -17,10 +17,18 @@ inline juce::String uiTypefaceName()
    #endif
 }
 
-inline juce::Font uiFont (float height, bool bold = false)
+/** A font by the size of its letters in em px: what a text program calls "15 px". (JUCE's own font height is ascent +
+    descent, 1.33 em in Malgun Gothic and something else in the Mac's font: one number would give letters of two sizes.) */
+inline juce::Font uiFont (float em, bool bold = false)
 {
-    return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
+    return juce::Font (juce::FontOptions (uiTypefaceName(), em, bold ? juce::Font::bold : juce::Font::plain).withPointHeight (em));
 }
+
+/** How wide a line of text is. */
+inline float textWidth (const juce::Font& font, const juce::String& text) { return juce::GlyphArrangement::getStringWidth (font, text); }
+
+/** The letters on every button that has no size of its own (em px). */
+constexpr float kButtonFont = 14.0f;
 
 /** Korean text (the source files are UTF-8 without a BOM). */
 inline juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }

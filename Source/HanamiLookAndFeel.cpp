@@ -149,14 +149,14 @@ void HanamiLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, 
     g.drawText (b.getButtonText(), b.getLocalBounds().reduced (4, 0), juce::Justification::centred, false);
 }
 
-juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton& b, int h)
+juce::Font HanamiLookAndFeel::getTextButtonFont (juce::TextButton& b, int)
 {
     // a button that shows a value (Ratio) or stands beside the large knobs of the Simple view has a size of its own
-    const float own = b.getProperties()["fontHeight"];
-    return uiFont (own > 0.0f ? own : juce::jmin (16.0f, (float) h * 0.55f), true);
+    const float own = b.getProperties()["fontSize"];
+    return uiFont (own > 0.0f ? own : kButtonFont, true);
 }
-juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
-juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
+juce::Font HanamiLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeightInPoints(), l.getFont().isBold()); }
+juce::Font HanamiLookAndFeel::getPopupMenuFont() { return uiFont (15.5f); }     // (JUCE draws the lines of a menu a little smaller)
 
 // As JUCE does it, but a value box has the round corners of the buttons beside it.
 void HanamiLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)

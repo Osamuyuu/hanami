@@ -68,7 +68,8 @@ public:
     static constexpr float kAutoGainMaxDb = 24.0f;   // the most it can be
     std::atomic<bool> autoGainAtMax { false };       // the match would need more than that: the output stays quieter than the input
     std::atomic<juce::uint32> blockCount { 0 };   // bumped after every block: the editor only moves its displays on new audio
-    int uiWidth = 920, uiHeight = 596;
+    static constexpr int kDefaultUiWidth = 1060, kDefaultUiHeight = 688;     // of a new window, in pixels at 100 %
+    int uiWidth = kDefaultUiWidth, uiHeight = kDefaultUiHeight;
 
 private:
     struct Settings

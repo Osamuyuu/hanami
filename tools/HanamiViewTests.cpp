@@ -4,10 +4,17 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <iostream>
+#include <utility>
 #include <vector>
+
+#if JUCE_WINDOWS
+ #include <share.h>
+#endif
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -22,6 +29,7 @@ namespace
 {
 constexpr double kRate = 44100.0;
 constexpr int kBlock = 512;
+constexpr int kDefaultW = HanamiAudioProcessor::kDefaultUiWidth, kDefaultH = HanamiAudioProcessor::kDefaultUiHeight;
 
 int fails = 0;
 
@@ -37,9 +45,9 @@ void expectText (const String& what, const String& got, const String& want)
 }
 void deliver (int ms = 20) { MessageManager::getInstance()->runDispatchLoopUntil (ms); }
 
-MouseEvent mouse (Component& c, Point<float> pos, Point<float> down, bool dragged, Time when = Time::getCurrentTime())
+MouseEvent mouse (Component& c, Point<float> pos, Point<float> down, bool dragged, Time when = Time::getCurrentTime(), ModifierKeys mods = {})
 {
-    return MouseEvent (Desktop::getInstance().getMainMouseSource(), pos, {}, MouseInputSource::defaultPressure,
+    return MouseEvent (Desktop::getInstance().getMainMouseSource(), pos, mods, MouseInputSource::defaultPressure,
                        MouseInputSource::defaultOrientation, MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX,
                        MouseInputSource::defaultTiltY, &c, &c, when, down, when, 1, dragged);
 }
@@ -148,6 +156,9 @@ void savePng (Component& c, const String& path)
             os.openedOk() && PNGImageFormat().writeImageToStream (img, os));
 }
 
+String nameOf (ThemeId t) { return hanami::themeName (t); }
+String nameOf (ViewId v) { return hanami::viewName (v); }
+
 const char* knobIds[] = { "thresh", "knee", "attack", "release", "harm", "mix", "gain" };   // MainView::getKnob (0 .. 6)
 
 //==============================================================================
@@ -169,10 +180,9 @@ void testSwitch()
 {
     say ("Simple | Full:");
     const auto file = ThemeManager::getSettingsFile();
+    file.deleteFile();                                  // (nobody holds the ThemeManager now: the next one starts without a file)
     SharedResourcePointer<ThemeManager> theme;
     auto proc = makeProcessor();
-    file.deleteFile();
-    theme->syncWithFile();
     expect ("nothing saved: Simple", ThemeManager::loadSavedView() == ViewId::Simple && theme->getView() == ViewId::Simple);
     {
         Window w (*proc);
@@ -216,11 +226,43 @@ void testSwitch()
         file.replaceWithText (file.loadFileAsString().replace ("Simple", "Full"));
         w.tick (61);
         expect ("Full written into the file by another copy: the open windows follow within a second", shows (*w.view, ViewId::Full) && shows (*w2.view, ViewId::Full));
-        file.replaceWithText ("not a settings file");
-        w.tick (61);
-        expect ("damaged file: Simple", ThemeManager::loadSavedView() == ViewId::Simple && shows (*w.view, ViewId::Simple));
+
+        // a file that cannot be read just now (damaged, half written, held by another program) changes nothing on the screen
+        theme->setTheme (ThemeId::Dark);
+        theme->setScale (1.5f);
+        const auto good = file.loadFileAsString();
+        const auto large = w.ed->getBounds();
+        auto asBefore = [&]
+        {
+            return hanami::currentTheme() == ThemeId::Dark && theme->getScale() == 1.5f && w.ed->getBounds() == large && shows (*w.view, ViewId::Full) && shows (*w2.view, ViewId::Full);
+        };
+        struct Damage { const char* what; String text; };
+        for (const auto& damage : { Damage { "not a settings file", "not a settings file" }, Damage { "empty", {} }, Damage { "half written", good.substring (0, good.length() / 2) } })
+        {
+            file.replaceWithText (damage.text);
+            w.tick (61);
+            expect (String ("settings file ") + damage.what + ": the window stays Dark, 150 %, Full", asBefore());
+        }
+        w.view->getSimpleButton().onClick();
+        expect ("  ... and the next click saves everything again", ThemeManager::loadSavedView() == ViewId::Simple && ThemeManager::loadSaved() == ThemeId::Dark && ThemeManager::loadSavedScale() == 1.5f);
         w.view->getFullButton().onClick();
-        expect ("  ... and the next click saves again", ThemeManager::loadSavedView() == ViewId::Full && shows (*w.view, ViewId::Full));
+       #if JUCE_WINDOWS
+        file.replaceWithText (good.replace ("Dark", "Sakura"));
+        if (auto* held = _wfsopen (file.getFullPathName().toWideCharPointer(), L"rb", _SH_DENYRW))
+        {
+            w.tick (61);
+            expect ("settings file held by another program: the window stays Dark, 150 %, Full", asBefore());
+            std::fclose (held);
+        }
+        else
+            expect ("settings file held by the test", false);
+        w.tick (61);
+        expect ("  ... let go again: what it says counts within a second", hanami::currentTheme() == ThemeId::Sakura && theme->getScale() == 1.5f && shows (*w.view, ViewId::Full));
+       #endif
+        file.replaceWithText (good.replace ("1.5", "nan"));
+        w.tick (61);
+        expect ("\"nan\" is no scale: 100 %", ThemeManager::loadSavedScale() == 1.0f && theme->getScale() == 1.0f && w.ed->getBounds() == size);
+        theme->setScale (1.0f);
 
         theme->setTheme (ThemeId::Dark);
         theme->setScale (1.25f);
@@ -435,8 +477,17 @@ void testHiddenSettings()
     {
         setP (*proc, "listen", (float) mode);
         w.tick();
-        expect ("Listen " + hanami::listenNames()[mode] + " is marked in Simple: " + v.getListenMark().getButtonText(),
-                v.getListenMark().isVisible() && v.getListenMark().getButtonText().startsWith ("LISTEN: " + hanami::listenNames()[mode].toUpperCase()));
+        expectText ("Listen " + hanami::listenNames()[mode] + " is marked in Simple", v.getListenMark().isVisible() ? v.getListenMark().getButtonText() : String ("(no mark)"),
+                    "LISTEN: " + hanami::listenNames()[mode].toUpperCase() + hanami::ko (u8" \u2014 누르면 끕니다"));
+        for (const auto id : { ThemeId::Sakura, ThemeId::Dark })
+        {
+            theme->setTheme (id);
+            const auto shot = w.shoot();
+            const auto* t = shot.find (v.getListenMark().getButtonText());
+            expect ("  " + nameOf (id) + ": white, bold, on red: " + (t != nullptr ? probe::describe (*t) : String ("not found")),
+                    t != nullptr && t->bold && t->colour == Colours::white && t->behind.getRed() > 150 && t->behind.getGreen() < 80 && t->behind.getBlue() < 110);
+        }
+        theme->setTheme (ThemeId::Sakura);
     }
     v.getListenMark().onClick();
     w.tick();
@@ -444,17 +495,493 @@ void testHiddenSettings()
 }
 
 //==============================================================================
+// The mouse, the wheel and the displays: what was found wrong here or in one of the sister plug-ins.
+MouseWheelDetails wheelBy (float delta)
+{
+    MouseWheelDetails d;
+    d.deltaX = 0.0f;
+    d.deltaY = delta;
+    d.isReversed = d.isSmooth = d.isInertial = false;
+    return d;
+}
+constexpr float kNotch = 0.5f * 120.0f / 256.0f;        // one notch of a mouse wheel, as JUCE hands it on from Windows
+
+void testMouse()
+{
+    say ("mouse and wheel:");
+    SharedResourcePointer<ThemeManager> theme;
+    theme->setView (ViewId::Full);
+    auto proc = makeProcessor();
+    Window w (*proc);
+    auto& v = *w.view;
+    auto normal = [&] (const String& id) { return proc->apvts.getParameter (id)->getValue(); };
+    auto toDefault = [&] (const String& id) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->getDefaultValue()); };
+    auto centreOf = [] (Component& c) { return c.getLocalBounds().getCentre().toFloat(); };
+    const auto now = Time::getCurrentTime();
+
+    // three notches in three messages, in 40 parts each and in 120 (a touchpad, a wheel without notches): the same way.
+    // The gaps are 0 .. 3 ms: several messages can carry the same time.
+    int64 when = 5000;
+    for (int i = 0; i < 7; ++i)
+    {
+        auto& sl = v.getKnob (i).getSlider();
+        const auto c = centreOf (sl);
+        float end[3] {};
+        String said;
+        for (int n = 0; n < 3; ++n)
+        {
+            const int parts = n == 0 ? 1 : n == 1 ? 40 : 120;
+            toDefault (knobIds[i]);
+            when += 5000;
+            for (int k = 0; k < 3 * parts; ++k)
+                sl.mouseWheelMove (mouse (sl, c, c, false, Time (when += (n == 0 ? 60 : k % 4))), wheelBy (-kNotch / (float) parts));
+            end[n] = normal (knobIds[i]);
+            said << (n == 0 ? "" : n == 1 ? ", in 40 parts " : ", in 120 ") << proc->apvts.getParameter (knobIds[i])->getCurrentValueAsText();
+        }
+        const float def = proc->apvts.getParameter (knobIds[i])->getDefaultValue();
+        expect (v.getKnob (i).getNameLabel().getText() + ": three notches of the wheel " + said,
+                end[0] < def - 0.05f && std::abs (end[1] - end[0]) < 0.006f && std::abs (end[2] - end[0]) < 0.006f);
+        toDefault (knobIds[i]);
+    }
+
+    // the wheel turned while a knob is held
+    {
+        auto& sl = v.getThreshKnob().getSlider();
+        const auto c = centreOf (sl);
+        const ModifierKeys left (ModifierKeys::leftButtonModifier);
+        Gestures g;
+        proc->apvts.getParameter ("thresh")->addListener (&g);
+        sl.mouseDown (mouse (sl, c, c, false, now, left));
+        sl.mouseDrag (mouse (sl, c.translated (0.0f, -40.0f), c, true, now, left));
+        const float held = getP (*proc, "thresh");
+        for (int k = 0; k < 2; ++k)
+            sl.mouseWheelMove (mouse (sl, c, c, true, Time (when += 60), left), wheelBy (-kNotch));
+        const float after = getP (*proc, "thresh");
+        const bool one = g.begun == 1 && g.open == 1;
+        sl.mouseDrag (mouse (sl, c.translated (0.0f, -41.0f), c, true, now, left));
+        const float on = getP (*proc, "thresh");
+        sl.mouseUp (mouse (sl, c.translated (0.0f, -41.0f), c, true, now, left));
+        expect ("the wheel turned while a knob is held does nothing (" + String (held, 1) + ", " + String (after, 1) + ", one pixel on " + String (on, 1) + "), one gesture",
+                after == held && one && std::abs (on - held) < 0.5f && g.begun == 1 && g.open == 0);
+        proc->apvts.getParameter ("thresh")->removeListener (&g);
+        toDefault ("thresh");
+    }
+
+    // the right and the middle button change nothing: every control, pressed, dragged and double-clicked
+    {
+        int menus = 0;
+        v.getGearButton().onClick = [&menus] { ++menus; };       // (the menu would be a window on the desktop)
+        auto state = [&]
+        {
+            String s;
+            for (auto* p : proc->getParameters())
+                s << p->getValue() << " ";
+            return s << proc->getActiveSlot() << (proc->canUndo() ? " undo " : " ") << nameOf (hanami::currentTheme()) << (int) theme->getView() << " " << menus;
+        };
+        auto use = [&] (Component& c, ModifierKeys m)
+        {
+            auto p = centreOf (c);
+            if (&c == &v.getGraph())
+                p = { v.getGraph().testPlot().getCentreX(), v.getGraph().testYForDb (getP (*proc, "thresh")) };
+            const auto q = p.translated (0.0f, 24.0f);
+            c.mouseDown (mouse (c, p, p, false, now, m));
+            if (dynamic_cast<Button*> (&c) == nullptr)
+                c.mouseDrag (mouse (c, q, p, true, now, m));
+            c.mouseUp (mouse (c, q, p, true, now, m));
+        };
+        std::vector<std::pair<String, Component*>> all;
+        for (int i = 0; i < 7; ++i)
+            all.push_back ({ v.getKnob (i).getNameLabel().getText(), &v.getKnob (i).getSlider() });
+        all.push_back ({ "the threshold line", &v.getGraph() });
+        for (auto* c : v.getChildren())
+            if (auto* b = dynamic_cast<Button*> (c))
+                all.push_back ({ b->getButtonText() + (b == &v.getGearButton() ? "the settings button" : ""), b });
+        StringArray moved, dead;
+        for (const auto button : { ModifierKeys::rightButtonModifier, ModifierKeys::middleButtonModifier })
+            for (auto& [name, c] : all)
+            {
+                setP (*proc, "thresh", -30.0f);          // (away from the defaults: a double click would show)
+                setP (*proc, "gain", 3.0f);
+                setP (*proc, "listen", 1.0f);
+                theme->setView (ViewId::Full);
+                const auto before = state();
+                use (*c, ModifierKeys (button));
+                const auto p = c == &v.getGraph() ? Point<float> (v.getGraph().testPlot().getCentreX(), v.getGraph().testYForDb (getP (*proc, "thresh"))) : centreOf (*c);
+                c->mouseDoubleClick (mouse (*c, p, p, false, now, ModifierKeys (button)));
+                if (state() != before)
+                    moved.addIfNotAlreadyThere (name);
+            }
+        expect ("the right and the middle button change nothing on " + String ((int) all.size()) + " controls" + (moved.isEmpty() ? String() : ", but do on: " + moved.joinIntoString (", ")),
+                all.size() == 26 && moved.isEmpty());
+        // the same movements with the left button do change something: the check above sees a change when there is one
+        for (auto& [name, c] : all)
+        {
+            theme->setView (name == "Full" ? ViewId::Simple : ViewId::Full);
+            setP (*proc, "thresh", -30.0f);
+            setP (*proc, "listen", name == "Off" ? 1.0f : 0.0f);
+            if (name == "A")    proc->setActiveSlot (1);
+            if (name == "B")    proc->setActiveSlot (0);
+            if (name == "Undo") { v.getRatioButton (0).onClick(); setP (*proc, "ratio", 0.0f); w.tick(); }
+            if (name == "Redo") { v.getRatioButton (3).onClick(); proc->undo(); w.tick(); }
+            if (name.startsWith ("Copy"))
+                continue;                                // (changes the other slot only)
+            if (c == static_cast<Component*> (&v.getListenMark()))
+            {
+                theme->setView (ViewId::Simple);
+                setP (*proc, "listen", 1.0f);
+                w.tick();
+            }
+            if (name == "4:1")
+                setP (*proc, "ratio", 0.0f);
+            const auto before = state();
+            use (*c, ModifierKeys (ModifierKeys::leftButtonModifier));
+            if (state() == before)
+                dead.add (name);
+        }
+        expect ("  ... with the left button every one of them does something" + (dead.isEmpty() ? String() : ", but not: " + dead.joinIntoString (", ")), dead.isEmpty());
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        proc->setActiveSlot (0);
+    }
+
+    // Shift, Ctrl and Cmd: a tenth of the way, on every knob and on the line
+    theme->setView (ViewId::Full);
+    struct Key { const char* name; int flags; };
+    const Key keys[] = { { "Shift", ModifierKeys::shiftModifier }, { "Ctrl", ModifierKeys::ctrlModifier }, { "Cmd", ModifierKeys::commandModifier } };
+    for (const auto& key : keys)
+    {
+        const ModifierKeys m (key.flags | ModifierKeys::leftButtonModifier);
+        StringArray wrong;
+        for (int i = 0; i < 7; ++i)
+        {
+            auto& sl = v.getKnob (i).getSlider();
+            const auto c = centreOf (sl);
+            toDefault (knobIds[i]);
+            const float from = normal (knobIds[i]);
+            sl.mouseDown (mouse (sl, c, c, false, now, m));
+            sl.mouseDrag (mouse (sl, c.translated (0.0f, 50.0f), c, true, now, m));
+            sl.mouseUp (mouse (sl, c.translated (0.0f, 50.0f), c, true, now, m));
+            if (std::abs (from - normal (knobIds[i]) - 0.02f) > 0.006f)          // 50 px are a fifth of the way
+                wrong.add (v.getKnob (i).getNameLabel().getText() + " " + String (from - normal (knobIds[i]), 3));
+            toDefault (knobIds[i]);
+        }
+        auto& gv = v.getGraph();
+        setP (*proc, "thresh", -30.0f);
+        const float pxPerDb = gv.testPlot().getHeight() / 86.0f;
+        const Point<float> on { gv.testPlot().getCentreX(), gv.testYForDb (-30.0f) };
+        gv.mouseDown (mouse (gv, on, on, false, now, m));
+        gv.mouseDrag (mouse (gv, on.translated (0.0f, 40.0f), on, true, now, m));
+        gv.mouseUp (mouse (gv, on.translated (0.0f, 40.0f), on, true, now, m));
+        const float moved = -30.0f - getP (*proc, "thresh");
+        if (std::abs (moved - 4.0f / pxPerDb) > 0.1f)
+            wrong.add ("the threshold line " + String (moved, 1) + " dB instead of " + String (4.0f / pxPerDb, 1));
+        expect (String (key.name) + " held: a tenth of the way, on every knob and on the line" + (wrong.isEmpty() ? String() : ", but not: " + wrong.joinIntoString (", ")), wrong.isEmpty());
+        toDefault ("thresh");
+    }
+
+    // a value being typed stays in the middle of its box
+    for (const auto view : { ViewId::Simple, ViewId::Full })
+    {
+        theme->setView (view);
+        auto& box = v.getThreshKnob().getValueLabel();
+        box.showEditor();
+        const auto shot = w.shoot();
+        const auto area = v.getLocalArea (&box, box.getLocalBounds()).toFloat();
+        const auto typed = shot.in (area);
+        const float off = typed.empty() ? 1000.0f : typed[0]->box.getCentreX() - area.getCentreX();
+        expect (nameOf (view) + ": a value being typed stays in the middle of its box (off by " + String (off, 1) + " px)", typed.size() == 1 && std::abs (off) < 4.0f);
+        box.hideEditor (true);
+        deliver();
+    }
+}
+
+void testDisplays()
+{
+    say ("displays:");
+    SharedResourcePointer<ThemeManager> theme;
+    theme->setView (ViewId::Full);
+
+    // the numbers over the meters: the highest value of the last 1.5 s, not one moment's
+    {
+        auto feed = [] (MeterView& m, double ms, float in, float out, float gr)
+        {
+            const float i2[] = { in, in - 3.0f }, o2[] = { out - 2.0f, out };
+            m.setValues (i2, o2, gr, true, 1.0f / 60.0f, ms);
+        };
+        MeterView exact;
+        for (int i = 0; i <= 97; ++i)
+            feed (exact, 1000.0 + i * 1000.0 / 60.0, i == 1 ? 0.0f : i == 85 ? -3.0f : -40.0f, i == 1 ? -1.0f : i == 85 ? -4.0f : -40.0f, i == 1 ? 12.0f : i == 85 ? 9.0f : 0.0f);
+        expect ("0 dBFS at 0.02 s, -3 dBFS at 1.42 s, otherwise -40: at 1.62 s IN says " + String (exact.testHold (0), 1) + " (-3), OUT " + String (exact.testHold (2), 1)
+                    + " (-4), GR " + String (exact.testHold (1), 1) + " (9)",
+                exact.testHold (0) == -3.0f && exact.testHold (2) == -4.0f && exact.testHold (1) == 9.0f);
+        MeterView m;
+        Random rnd (7);
+        struct Update { double ms; float v[3]; };
+        std::vector<Update> past;
+        double ms = 1000.0;
+        int wrong = 0, looked = 0;
+        for (int i = 0; i < 4000; ++i)
+        {
+            ms += 8.0 + 40.0 * rnd.nextDouble() * rnd.nextDouble();
+            const Update u { ms, { -50.0f * rnd.nextFloat(), -50.0f * rnd.nextFloat(), 20.0f * rnd.nextFloat() } };
+            past.push_back (u);
+            feed (m, ms, u.v[0], u.v[1], u.v[2]);
+            float top[3] { -200.0f, -200.0f, -200.0f };
+            for (size_t k = past.size(); k-- > 0 && past[k].ms >= ms - 1500.0;)
+                for (int c = 0; c < 3; ++c)
+                    top[c] = jmax (top[c], past[k].v[c]);
+            ++looked;
+            wrong += m.testHold (0) != top[0] || m.testHold (2) != top[1] || m.testHold (1) != top[2] ? 1 : 0;
+        }
+        expect ("changing levels: not the highest value of the last 1.5 s in " + String (wrong) + " of " + String (looked) + " updates", wrong == 0);
+    }
+
+    // audio in bursts far apart (two blocks of 8192 at 44.1 kHz: 372 ms), then the audio stops
+    {
+        auto p = std::make_unique<HanamiAudioProcessor>();
+        p->setPlayConfigDetails (2, 2, kRate, 8192);
+        p->prepareToPlay (kRate, 8192);
+        setP (*p, "thresh", -30.0f);
+        Window w (*p);
+        auto& v = *w.view;
+        AudioBuffer<float> buf (2, 8192);
+        MidiBuffer midi;
+        double audio = w.ms;
+        int pos = 0, dips = 0, seen = 0;
+        float low[3] { 100.0f, 100.0f, 100.0f }, high[3] { -200.0f, -200.0f, -200.0f };
+        for (int burst = 0; burst < 27; ++burst)
+        {
+            for (int b = 0; b < 2; ++b)
+            {
+                for (int i = 0; i < 8192; ++i, ++pos)
+                    for (int c = 0; c < 2; ++c)
+                        buf.setSample (c, i, 0.25f * (float) std::sin (2.0 * MathConstants<double>::pi * 1000.0 * pos / kRate));
+                p->processBlock (buf, midi);
+            }
+            audio += 2 * 8192 * 1000.0 / kRate;
+            while (w.ms + 1000.0 / 60.0 <= audio)
+            {
+                w.tick();
+                if (burst < 3)
+                    continue;
+                const float now[] = { v.getMeters().testIn (0), v.getGraph().testLatestIn(), v.getGraph().testLatestGr() };
+                ++seen;
+                dips += now[1] < -20.0f ? 1 : 0;
+                for (int k = 0; k < 3; ++k) { low[k] = jmin (low[k], now[k]); high[k] = jmax (high[k], now[k]); }
+            }
+        }
+        expect ("a steady tone in bursts 372 ms apart: IN bar " + String (low[0], 1) + " .. " + String (high[0], 1) + ", IN trace " + String (low[1], 1) + " .. " + String (high[1], 1)
+                    + ", GR trace " + String (low[2], 1) + " .. " + String (high[2], 1) + " dB; at the floor " + String (100 * dips / jmax (1, seen)) + " % of the time",
+                high[0] - low[0] < 0.3f && high[1] - low[1] < 0.3f && high[2] - low[2] < 0.3f);
+        w.tick (150);
+        expect ("  ... and they fall once the audio stops: after 2.5 s IN bar " + String (v.getMeters().testIn (0), 1) + ", IN trace " + String (v.getGraph().testLatestIn(), 1),
+                v.getMeters().testIn (0) < -40.0f && v.getGraph().testLatestIn() < -100.0f);
+    }
+
+    // a reduction beyond 24 dB still has a place on the scale, and the scale says which
+    for (const auto view : { ViewId::Simple, ViewId::Full })
+    {
+        theme->setView (view);
+        auto p = makeProcessor();
+        setP (*p, "ratio", 3.0f);
+        Window w (*p);
+        auto& v = *w.view;
+        auto& gv = v.getGraph();
+        auto labels = [&]
+        {
+            std::vector<std::pair<float, float>> found;          // dB, y in the graph
+            const auto at = gv.getBounds().toFloat();
+            const auto shot = w.shoot();
+            for (const auto* t : shot.in (at.withLeft (at.getX() + gv.testPlot().getRight() + 1.0f)))
+                if (t->text.trim().containsOnly ("-0123456789"))
+                    found.push_back ({ -t->text.getFloatValue(), t->box.getCentreY() - at.getY() });
+            return found;
+        };
+        for (const float thresh : { -24.0f, -50.0f, -80.0f })
+        {
+            setP (*p, "thresh", thresh);
+            w.play (sine (0.9f), 7.0);
+            const float gr = gv.testLatestGr();
+            const auto scale = labels();
+            float deepest = 0.0f, off = 0.0f;
+            for (const auto& [db, y] : scale)
+            {
+                deepest = jmax (deepest, db);
+                off = jmax (off, std::abs (y - gv.testYForGr (db)));
+            }
+            const auto bar = v.getMeters().testBar (1);
+            const auto im = v.getMeters().createComponentSnapshot (v.getMeters().getLocalBounds(), true, 1.0f, SoftwareImageType());
+            const int x = roundToInt (bar.getCentreX());
+            int filled = 0;
+            for (int y = roundToInt (bar.getY()) + 1; y < roundToInt (bar.getBottom()) - 1; ++y)
+                filled += im.getPixelAt (x, y) != hanami::pal().meterWell ? 1 : 0;
+            const float inBar = deepest * (float) filled / jmax (1.0f, bar.getHeight() - 2.0f);
+            expect (nameOf (view) + ": " + String (gr, 1) + " dB of reduction: the scale goes to " + String (deepest, 0) + ", " + String ((int) scale.size())
+                        + " figures at their places (off by " + String (off, 1) + " px), the bar shows " + String (inBar, 1),
+                    scale.size() == 4 && deepest >= gr && deepest <= jmax (24.0f, 2.0f * gr) && off < 2.0f && std::abs (inBar - gr) < 0.04f * deepest);
+        }
+        setP (*p, "thresh", 6.0f);
+        w.play (sine (0.1f), 7.0);
+        const auto scale = labels();
+        expect (nameOf (view) + ": 6 s after the last deep reduction the scale is back at 24", scale.size() == 4 && std::abs (scale.back().first) + std::abs (scale.front().first) == 30.0f);
+    }
+
+    // a level that reaches 0 dBFS stands on red, bypassed or not
+    for (const auto view : { ViewId::Simple, ViewId::Full })
+    {
+        theme->setView (view);
+        for (const bool bypassed : { false, true })
+        {
+            auto p = makeProcessor();
+            setP (*p, "thresh", 6.0f);
+            setP (*p, "bypass", bypassed ? 1.0f : 0.0f);
+            Window w (*p);
+            auto& mv = w.view->getMeters();
+            auto red = [&] (int col)
+            {
+                const auto im = mv.createComponentSnapshot (mv.getLocalBounds(), true, 1.0f, SoftwareImageType());
+                int n = 0;
+                for (int y = 0; y < roundToInt (mv.testBar (0).getY()) - 2; ++y)
+                    for (int x = col == 0 ? 0 : im.getWidth() / 2; x < (col == 0 ? im.getWidth() / 2 : im.getWidth()); ++x)
+                        n += im.getPixelAt (x, y).withAlpha (1.0f) == hanami::pal().over ? 1 : 0;
+                return n;
+            };
+            auto square = [] (float level) { return [level] (int i) { return (i / 100) % 2 == 0 ? level : -level; }; };
+            w.play (square (1.0f), 0.5);
+            const int in = red (0), out = red (2);
+            const float held = mv.testHold (0), heldOut = mv.testHold (2);
+            w.play (square (0.98f), 2.5);
+            expect (nameOf (view) + (bypassed ? ", bypassed" : "") + ": IN " + String (held, 2) + (bypassed ? ", OUT " + String (heldOut, 2) : String())
+                        + " dBFS stands on red (" + String (in) + (bypassed ? ", " + String (out) : String()) + " px), -0.2 dBFS does not (" + String (red (0)) + ")",
+                    in > 100 && (! bypassed || out > 100) && red (0) == 0);
+        }
+    }
+
+    // Auto Gain at its limit says so, and there is room for it
+    for (const auto view : { ViewId::Simple, ViewId::Full })
+    {
+        theme->setView (view);
+        auto p = makeProcessor();
+        Window w (*p);
+        w.size (HanamiAudioProcessorEditor::kMinWidth, HanamiAudioProcessorEditor::kMinHeight);
+        p->autoGainDb.store (24.0f);
+        p->autoGainAtMax.store (true);
+        w.tick();
+        expectText (nameOf (view) + ": Auto Gain at its limit", w.view->getAutoGainValue().getText(), "+24.0 dB (max)");
+        const auto bad = probe::collisions (w.shoot());
+        expect ("  ... fits its place in the smallest window " + bad.joinIntoString (" / "), bad.isEmpty() && w.shoot().has ("(max)"));
+        p->autoGainAtMax.store (false);
+        w.tick();
+        expectText ("  ... 24 dB without the limit", w.view->getAutoGainValue().getText(), "+24.0 dB");
+    }
+
+    // Copy: Undo can take it back, and is lit in the same moment
+    {
+        auto p = makeProcessor(), q = makeProcessor();
+        p->setActiveSlot (1);
+        setP (*p, "thresh", -40.0f);
+        MemoryBlock mb;
+        p->getStateInformation (mb);
+        q->setStateInformation (mb.getData(), (int) mb.getSize());       // two different slots and an empty history
+        Window w (*q);
+        w.tick();
+        const bool dark = ! w.view->getUndoButton().isEnabled();
+        w.view->getCopyButton().onClick();
+        expect ("Copy: the Undo button is lit at once", dark && w.view->getUndoButton().isEnabled());
+        const auto hint = w.view->hintFor (&w.view->getCopyButton());
+        expect ("  ... and the hint says that Undo takes it back: " + hint, hint.contains ("Undo"));
+    }
+}
+
+//==============================================================================
+// Nothing opens larger than the screen. The screen is given by the test: what this machine has does not matter.
+void testScreen()
+{
+    say ("small screens:");
+    SharedResourcePointer<ThemeManager> theme;
+    using Editor = HanamiAudioProcessorEditor;
+    const Rectangle<int> large (0, 0, 8000, 8000);
+    struct Case { int w, h; float scale; int storedW, storedH; };
+    const Case cases[] = { { 1920, 1040, 1.0f, kDefaultW, kDefaultH }, { 1920, 1040, 1.5f, kDefaultW, kDefaultH }, { 1920, 1040, 2.0f, kDefaultW, kDefaultH }, { 1366, 728, 1.0f, kDefaultW, kDefaultH },
+                           { 1366, 728, 2.0f, kDefaultW, kDefaultH }, { 1024, 560, 1.0f, kDefaultW, kDefaultH }, { 2560, 1400, 2.0f, kDefaultW, kDefaultH }, { 1280, 680, 0.75f, 1600, 1036 },
+                           { 3840, 2080, 2.0f, 1600, 1036 }, { 1920, 1040, 1.25f, 1500, 900 } };
+    for (const auto& c : cases)
+    {
+        auto proc = makeProcessor();
+        proc->uiWidth = c.storedW;
+        proc->uiHeight = c.storedH;
+        theme->setScale (c.scale);
+        Editor::setWorkAreaForTesting ({ 0, 0, c.w, c.h });
+        Window w (*proc);
+        const int width = w.ed->getWidth(), height = w.ed->getHeight();
+        const float used = (float) width / (float) jmax (1, w.view->getWidth());
+        const int wantW = roundToInt ((float) c.storedW * c.scale), wantH = roundToInt ((float) c.storedH * c.scale);
+        const bool fits = wantW <= c.w && wantH <= c.h - 80;
+        const auto what = String (c.w) + " x " + String (c.h) + ", UI Scale " + String (roundToInt (c.scale * 100.0f)) + " %, stored " + String (c.storedW) + " x " + String (c.storedH) + ": ";
+        expect (what + String (width) + " x " + String (height) + " at " + String (roundToInt (used * 100.0f)) + " %",
+                fits ? width == wantW && height == wantH
+                     : width <= c.w && height <= c.h - 80 && w.view->getWidth() >= Editor::kMinWidth && w.view->getHeight() >= Editor::kMinHeight
+                           // the scale gives way only when the smallest window does not fit
+                           && (used > c.scale - 0.01f || (float) Editor::kMinWidth * c.scale > (float) c.w || (float) Editor::kMinHeight * c.scale > (float) (c.h - 80))
+                           // and no more is given away than has to be
+                           && (width > c.w - 4 || height > c.h - 84 || w.view->getWidth() >= c.storedW - 1));
+        const auto bad = probe::collisions (probe::shoot (*w.ed, 1.0f, used));
+        expect ("  ... everything in its place " + bad.joinIntoString (" / "), bad.isEmpty());
+        w.tick (3);
+        w.close();
+        w.open();
+        MemoryBlock mb;
+        proc->getStateInformation (mb);
+        const auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        expect ("  ... opened again the same; the project keeps its size, the settings their scale",
+                w.ed->getWidth() == width && w.ed->getHeight() == height && xml->getIntAttribute ("uiW") == c.storedW && xml->getIntAttribute ("uiH") == c.storedH
+                    && theme->getScale() == c.scale && ThemeManager::loadSavedScale() == c.scale);
+        w.close();
+        Editor::setWorkAreaForTesting (large);
+        w.open();
+        expect ("  ... on a large screen it has its own size again", w.ed->getWidth() == wantW && w.ed->getHeight() == wantH);
+    }
+    // pulled at the corner on the small screen: that is a choice
+    {
+        auto proc = makeProcessor();
+        theme->setScale (1.0f);
+        Editor::setWorkAreaForTesting ({ 0, 0, 1366, 728 });
+        Window w (*proc);
+        const int height = w.ed->getHeight();
+        w.ed->setSize (1000, height);
+        expect ("pulled narrower on the small screen: the width is stored, the height stays the project's (" + String (proc->uiWidth) + " x " + String (proc->uiHeight) + ")",
+                proc->uiWidth == 1000 && proc->uiHeight == kDefaultH);
+        w.ed->setSize (1000, 620);
+        expect ("  ... then the height too (" + String (proc->uiWidth) + " x " + String (proc->uiHeight) + ")", proc->uiWidth == 1000 && proc->uiHeight == 620);
+        // another scale picked in the open window
+        theme->setScale (2.0f);
+        expect ("200 % picked there: " + String (w.ed->getWidth()) + " x " + String (w.ed->getHeight()) + ", inside the screen", w.ed->getWidth() <= 1366 && w.ed->getHeight() <= 648);
+        theme->setScale (1.0f);
+        expect ("  ... and back to 100 %: 1000 x 620", w.ed->getWidth() == 1000 && w.ed->getHeight() == 620);
+    }
+    Editor::setWorkAreaForTesting (large);
+    theme->setScale (1.0f);
+}
+
+//==============================================================================
 // Text and shapes, measured on the picture of the window.
 struct Worst
 {
-    float height = 1000.0f;
+    float height = 1000.0f;                         // em px
     double contrast = 1000.0, greyed = 1000.0;      // greyed: a button that cannot be clicked just now
     String smallest, faintest, faintestGreyed;
 };
-String nameOf (ThemeId t) { return hanami::themeName (t); }
-String nameOf (ViewId v) { return hanami::viewName (v); }
+enum class Kind { name, value, caption, other };
 
-enum class Kind { name, value, caption, scale, other };
+// The pass marks for letters, in em px at 100 %: what a text program calls "15 px". (JUCE's own font height is ascent +
+// descent, 1.33 times that with Malgun Gothic: not the measure used here.)
+float neededFor (Kind kind, bool simple)
+{
+    return kind == Kind::name    ? (simple ? 18.0f : 14.0f)
+         : kind == Kind::value   ? (simple ? 20.0f : 14.0f)
+         : kind == Kind::caption ? 15.0f                         // and the bar at the bottom
+                                 : (simple ? 13.0f : 12.5f);     // figures at scales, buttons, everything else
+}
 
 Kind kindOf (MainView& v, const probe::Text& t, float uiScale, bool& enabled)
 {
@@ -477,8 +1004,6 @@ Kind kindOf (MainView& v, const probe::Text& t, float uiScale, bool& enabled)
         return Kind::value;
     if (c == &v.getRatioCaption() || c == &v.getAutoGainCaption() || c == &v.getHintLabel())
         return Kind::caption;
-    if ((c == &v.getGraph() || c == &v.getMeters()) && t.text.trim().containsOnly ("-+0123456789.inf"))
-        return Kind::scale;
     return Kind::other;
 }
 
@@ -492,11 +1017,7 @@ void measureTexts (Window& w, const String& state, Worst& worst)
     {
         bool enabled = true;
         const auto kind = kindOf (*w.view, t, w.theme->getScale(), enabled);
-        const float need = kind == Kind::name    ? (simple ? 18.0f : 14.0f)
-                         : kind == Kind::value   ? (simple ? 20.0f : 14.0f)
-                         : kind == Kind::caption ? 15.0f
-                         : kind == Kind::scale   ? (simple ? 14.0f : 13.0f)
-                                                 : (simple ? 14.0f : 13.0f);
+        const float need = neededFor (kind, simple);
         const bool bold = ! simple || (kind != Kind::name && kind != Kind::value) || t.bold;
         ++n;
         if (t.height < need - 0.01f || ! bold || t.contrast < (enabled ? 4.5 : 3.0))
@@ -624,7 +1145,7 @@ void testLook()
         const auto shot = probe::shoot (b);
         const auto found = probe::collisions (shot).joinIntoString ("\n");
         const auto* grey = shot.find ("grey");
-        expect ("the instrument: finds a text cut off, one shortened, two on top of each other and one painted over, reads 15 px and 4.48:1",
+        expect ("the instrument: finds a text cut off, one shortened, two on top of each other and one painted over, reads 15 em px and 4.48:1",
                 found.contains ("cut off: \"cut at the end") && found.contains ("shortened: \"") && found.contains ("over each other: \"one")
                     && found.contains ("painted over: \"under a bar") && grey != nullptr && std::abs (grey->height - 15.0f) < 0.01f
                     && std::abs (grey->contrast - 4.48) < 0.02 && ! found.contains ("grey"));
@@ -638,7 +1159,7 @@ void testLook()
     auto& v = *w.view;
     struct Size { int w, h; };
     const Size smallest { HanamiAudioProcessorEditor::kMinWidth, HanamiAudioProcessorEditor::kMinHeight },
-               largest { HanamiAudioProcessorEditor::kMaxWidth, HanamiAudioProcessorEditor::kMaxHeight };
+               largest { HanamiAudioProcessorEditor::kMaxWidth, HanamiAudioProcessorEditor::kMaxHeight }, usual { kDefaultW, kDefaultH };
     auto everythingOn = [&] (bool on)
     {
         setP (*proc, "knee", on ? 24.0f : 6.0f);
@@ -658,9 +1179,9 @@ void testLook()
             theme->setView (view);
             const auto what = nameOf (view) + ", " + nameOf (id);
             Worst worst;
-            w.size (920, 596);
+            w.size (usual.w, usual.h);
             v.getThreshKnob().getSlider().setValue (-30.0, sendNotificationSync);      // (one Undo step: the button is on)
-            w.play (sine (0.25f), 7.0);
+            w.play (sine (0.15f), 7.0);
             measureTexts (w, what, worst);
             measureShapes (w, what);
             setP (*proc, "bypass", 1.0f);
@@ -681,7 +1202,7 @@ void testLook()
             w.size (smallest.w, smallest.h);
             w.play (sine (0.25f), 0.2);
             measureTexts (w, what + ", smallest window", worst);
-            say ("  SMALLEST TEXT " + what + ": " + String (worst.height, 1) + " px (" + worst.smallest + "), LOWEST CONTRAST " + String (worst.contrast, 2) + ":1 (" + worst.faintest
+            say ("  SMALLEST TEXT " + what + ": " + String (worst.height, 1) + " em px (" + worst.smallest + "), LOWEST CONTRAST " + String (worst.contrast, 2) + ":1 (" + worst.faintest
                  + "), greyed out " + String (worst.greyed, 2) + ":1 (" + worst.faintestGreyed + ")");
         }
     theme->setTheme (ThemeId::Sakura);
@@ -696,9 +1217,9 @@ void testLook()
         const auto shot = probe::shoot (stage);
         StringArray bad;
         for (const auto& t : shot.texts)
-            if (t.height < 14.0f || t.contrast < 4.5)
+            if (t.height < 13.0f || t.contrast < 4.5)
                 bad.add (probe::describe (t));
-        expect ("settings menu, " + nameOf (id) + ": " + String ((int) shot.texts.size()) + " texts of 14 px or more, 4.5:1 or more " + bad.joinIntoString (" / "),
+        expect ("settings menu, " + nameOf (id) + ": " + String ((int) shot.texts.size()) + " texts of 13 em px or more, 4.5:1 or more " + bad.joinIntoString (" / "),
                 shot.texts.size() >= 9 && bad.isEmpty());
         PopupMenu::dismissAllActiveMenus();
         deliver (60);
@@ -706,7 +1227,7 @@ void testLook()
     theme->setTheme (ThemeId::Sakura);
 
     say ("every size and scale:");
-    const Size sizes[] = { smallest, { 920, 596 }, { 1400, 896 }, largest, { smallest.w, largest.h }, { largest.w, smallest.h } };
+    const Size sizes[] = { smallest, { 920, 596 }, usual, { 1400, 896 }, largest, { smallest.w, largest.h }, { largest.w, smallest.h } };
     for (const auto view : { ViewId::Simple, ViewId::Full })
     {
         theme->setView (view);
@@ -717,6 +1238,12 @@ void testLook()
             {
                 w.size (s.w, s.h);
                 w.play (sine (on ? 1.6f : 0.25f), 0.1);
+                if (on)
+                {
+                    proc->autoGainDb.store (24.0f);         // the longest text it can have
+                    proc->autoGainAtMax.store (true);
+                    w.tick();
+                }
                 expectClean (w, nameOf (view) + " " + String (s.w) + " x " + String (s.h) + (on ? ", everything on" : ""));
             }
         }
@@ -743,15 +1270,20 @@ void testLook()
             const float width = GlyphArrangement::getStringWidth (v.getHintLabel().getFont(), text);
             if (width > widest) { widest = width; longest = text; }
         };
-        auto all = [&]
+        std::function<void (Component&)> below = [&] (Component& parent)
         {
-            measure (v.hintFor (nullptr));
-            for (auto* c : v.getChildren())
+            for (auto* c : parent.getChildren())
                 if (c->isVisible() && c != &v.getHintLabel() && c != &v.getVersionLabel())
                 {
                     measure (v.hintFor (c));
                     without += v.hintFor (c).isEmpty() || v.hintFor (c) == v.hintFor (nullptr) ? 1 : 0;
+                    below (*c);
                 }
+        };
+        auto all = [&]
+        {
+            measure (v.hintFor (nullptr));
+            below (v);
         };
         everythingOn (true);
         all();
@@ -767,7 +1299,8 @@ void testLook()
         theme->setTheme (ThemeId::Sakura);
         const float room = (float) v.getHintLabel().getWidth() - 10.0f;
         expect (nameOf (view) + ": everything has a hint of its own (without: " + String (without) + ")", without == 0);
-        expect ("  the longest fits the smallest window (" + String (widest, 0) + " of " + String (room, 0) + " px): " + longest, widest <= room);
+        expect ("  the longest fits the smallest window, also in letters 12 % wider, the Mac's (" + String (widest * 1.12f, 0) + " of " + String (room, 0) + " px): " + longest,
+                widest * 1.12f <= room);
     }
 }
 
@@ -787,7 +1320,7 @@ void testScale()
         const auto percent = String (roundToInt (s * 100.0f)) + " %: ";
         auto is = [s] (Window& w, int width, int height) { return w.ed->getWidth() == roundToInt (width * s) && w.ed->getHeight() == roundToInt (height * s); };
         expect (percent + "both windows have that size, " + String (a.ed->getWidth()) + " x " + String (a.ed->getHeight()) + " and " + String (b.ed->getWidth()) + " x "
-                    + String (b.ed->getHeight()) + ", and it is saved", is (a, 920, 596) && is (b, 1000, 700) && ThemeManager::loadSavedScale() == s);
+                    + String (b.ed->getHeight()) + ", and it is saved", is (a, kDefaultW, kDefaultH) && is (b, 1000, 700) && ThemeManager::loadSavedScale() == s);
         auto* limits = a.ed->getConstrainer();
         expect ("  smallest and largest size go with it", limits != nullptr && limits->getMinimumWidth() == roundToInt (HanamiAudioProcessorEditor::kMinWidth * s)
                                                               && limits->getMaximumHeight() == roundToInt (HanamiAudioProcessorEditor::kMaxHeight * s));
@@ -800,14 +1333,14 @@ void testScale()
         proc->getStateInformation (mb);
         const auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
         expect ("  opened again five times: the same size, saved as " + xml->getStringAttribute ("uiW") + " x " + xml->getStringAttribute ("uiH"),
-                is (a, 920, 596) && xml->getIntAttribute ("uiW") == 920 && xml->getIntAttribute ("uiH") == 596);
+                is (a, kDefaultW, kDefaultH) && xml->getIntAttribute ("uiW") == kDefaultW && xml->getIntAttribute ("uiH") == kDefaultH);
         // dragged at the corner to a size in real pixels, then to another scale and back
         a.ed->setSize (roundToInt (1003.0f * s), roundToInt (651.0f * s));
         const auto dragged = a.ed->getBounds();
         theme->setScale (s == 1.0f ? 1.5f : 1.0f);
         theme->setScale (s);
         expect ("  another scale and back: the same size", a.ed->getBounds() == dragged);
-        a.ed->setSize (roundToInt (920.0f * s), roundToInt (596.0f * s));
+        a.ed->setSize (roundToInt ((float) kDefaultW * s), roundToInt ((float) kDefaultH * s));
     }
     // a host that draws its windows larger (a screen at 150 %): its factor goes on top, and the project's size knows neither
     a.ed->setScaleFactor (1.5f);
@@ -817,8 +1350,8 @@ void testScale()
         const auto seen = a.ed->getBoundsInParent();
         expect ("a host that draws at 150 %, UI Scale " + String (roundToInt (s * 100.0f)) + " %: " + String (seen.getWidth()) + " x " + String (seen.getHeight())
                     + " on the screen, inside " + String (a.view->getWidth()) + " x " + String (a.view->getHeight()),
-                std::abs ((float) seen.getWidth() - 920.0f * s * 1.5f) <= 1.0f && std::abs ((float) seen.getHeight() - 596.0f * s * 1.5f) <= 1.0f
-                    && a.view->getWidth() == 920 && a.view->getHeight() == 596 && proc->uiWidth == 920 && proc->uiHeight == 596);
+                std::abs ((float) seen.getWidth() - (float) kDefaultW * s * 1.5f) <= 1.0f && std::abs ((float) seen.getHeight() - (float) kDefaultH * s * 1.5f) <= 1.0f
+                    && a.view->getWidth() == kDefaultW && a.view->getHeight() == kDefaultH && proc->uiWidth == kDefaultW && proc->uiHeight == kDefaultH);
     }
     theme->setScale (1.0f);
 }
@@ -860,7 +1393,7 @@ void takePictures (const String& prefix)
         const auto name = nameOf (id).toLowerCase();
         theme->setTheme (id);
         theme->setView (ViewId::Simple);
-        w.size (920, 596);
+        w.size (kDefaultW, kDefaultH);
         w.play (voice(), 6.6);
         savePng (*w.ed, prefix + "_simple_" + name + ".png");
         theme->setView (ViewId::Full);
@@ -885,7 +1418,7 @@ void takePictures (const String& prefix)
         w.tick();
         w.view->getHintLabel().setText (w.view->hintFor (&w.view->getFullButton()), dontSendNotification);
         savePng (*w.ed, prefix + "_simple_" + name + "_count_min.png");
-        w.size (920, 596);
+        w.size (kDefaultW, kDefaultH);
         savePng (*w.ed, prefix + "_simple_" + name + "_count.png");
         for (const auto* p : { "knee", "attack", "listen" })
             proc->apvts.getParameter (p)->setValueNotifyingHost (proc->apvts.getParameter (p)->getDefaultValue());
@@ -894,7 +1427,7 @@ void takePictures (const String& prefix)
         savePng (*w.ed, prefix + "_simple_" + name + "_large.png");
         theme->setView (ViewId::Full);
         savePng (*w.ed, prefix + "_full_" + name + "_large.png");
-        w.size (920, 596);
+        w.size (kDefaultW, kDefaultH);
         // louder than full scale; bypassed
         theme->setView (ViewId::Simple);
         w.play ([v = voice()] (int i) { return 2.0f * v (i); }, 6.6);
@@ -938,8 +1471,11 @@ int runViewTests (const String& prefix)
     testSwitch();
     testSimpleControls();
     testHiddenSettings();
+    testMouse();
+    testDisplays();
     testLook();
     testScale();
+    testScreen();
     testRest();
     SharedResourcePointer<ThemeManager>()->setView (ViewId::Full);
     return fails;

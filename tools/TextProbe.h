@@ -30,7 +30,8 @@ inline double contrast (juce::Colour a, juce::Colour b)
 struct Text
 {
     juce::String text;
-    float height = 0.0f;                  // of the font as the code gives it, at 100 %
+    float height = 0.0f;                  // of the font in em px (what a text program calls "15 px"; JUCE's own height is
+                                          // ascent + descent, 1.33 em in Malgun Gothic), at 100 %
     bool bold = false;
     juce::Colour colour;                  // with its opacity
     juce::Rectangle<float> box;           // the letters' ink, in pixels of the picture
@@ -155,7 +156,7 @@ public:
         }
         if (! any)
             return;
-        x.height = font.getHeight() * std::abs (all.getDeterminant() > 0.0f ? std::sqrt (all.getDeterminant()) : 1.0f);
+        x.height = em * std::abs (all.getDeterminant() > 0.0f ? std::sqrt (all.getDeterminant()) : 1.0f);
         x.bold = font.isBold();
         x.colour = now().fill.colour.withMultipliedAlpha (now().alpha);
         x.clip = deviceClip();
@@ -165,7 +166,7 @@ public:
         {
             auto& last = out->back();
             if (std::abs (last.baseline - x.baseline) < 0.5f && last.colour == x.colour && last.clip == x.clip
-                && x.box.getX() >= last.box.getX() && x.box.getX() - last.box.getRight() < x.height * 0.35f && std::abs (last.height - x.height) < 0.1f)
+                && x.box.getX() >= last.box.getX() && x.box.getX() - last.box.getRight() < x.height * 0.47f && std::abs (last.height - x.height) < 0.1f)
             {
                 last.text << x.text;
                 last.box = last.box.getUnion (x.box);
@@ -287,7 +288,7 @@ inline Shot shoot (juce::Component& c, float scale = 1.0f, float uiScale = 1.0f)
 
 inline juce::String describe (const Text& t, float scale = 1.0f)
 {
-    return "\"" + t.text + "\" " + juce::String (t.height, 1) + (t.bold ? " bold" : "") + "  #" + t.colour.toDisplayString (t.colour.getAlpha() != 255) + " on #"
+    return "\"" + t.text + "\" " + juce::String (t.height, 1) + " em px" + (t.bold ? " bold" : "") + "  #" + t.colour.toDisplayString (t.colour.getAlpha() != 255) + " on #"
          + t.behind.toDisplayString (false) + " = " + juce::String (t.contrast, 2) + ":1  at " + juce::String (juce::roundToInt (t.box.getX() / scale)) + ","
          + juce::String (juce::roundToInt (t.box.getY() / scale)) + " " + juce::String (juce::roundToInt (t.box.getWidth() / scale)) + "x"
          + juce::String (juce::roundToInt (t.box.getHeight() / scale));

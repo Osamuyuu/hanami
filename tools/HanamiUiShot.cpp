@@ -134,6 +134,8 @@ int main (int argc, char* argv[])
     const File testRoot = File::getSpecialLocation (File::tempDirectory)
                               .getChildFile ("HanamiUiShot_" + String::toHexString (Random::getSystemRandom().nextInt64()));
     hanami::ThemeManager::setSettingsFileForTesting (testRoot.getChildFile ("Hanami.settings"));
+    // nothing here depends on the screen of the machine (one that builds has a small one, or none)
+    HanamiAudioProcessorEditor::setWorkAreaForTesting ({ 0, 0, 8000, 8000 });
 
     const double sr = 44100.0;
     const int block = 512;
@@ -442,7 +444,8 @@ int main (int argc, char* argv[])
     say ("latency: " + String (proc->getLatencySamples()) + " samples");
 
     std::unique_ptr<AudioProcessorEditor> ed (proc->createEditorIfNeeded());
-    check ("a new window opens at 920 x 596", (float) (ed->getWidth() * 1000 + ed->getHeight()), 920596.0f, 0.0f);
+    const int usualW = HanamiAudioProcessor::kDefaultUiWidth, usualH = HanamiAudioProcessor::kDefaultUiHeight;
+    check ("a new window opens at " + String (usualW) + " x " + String (usualH), (float) (ed->getWidth() * 10000 + ed->getHeight()), (float) (usualW * 10000 + usualH), 0.0f);
     auto* hed = viewOf (ed);
     hed->useManualClockForTesting();
 
@@ -1417,13 +1420,13 @@ int main (int argc, char* argv[])
             if (auto* b = dynamic_cast<TextButton*> (row[i]))
             {
                 const auto font = b->getLookAndFeel().getTextButtonFont (*b, b->getHeight());
-                smallestFont = jmin (smallestFont, font.getHeight());
+                smallestFont = jmin (smallestFont, font.getHeightInPoints());
                 for (const auto& t : b == &hed->getCopyButton() ? StringArray { "Copy to A", "Copy to B" } : StringArray { b->getButtonText() })
                     tooNarrow += glyphWidth (font, t) > (float) (b->getWidth() - 8) ? 1 : 0;
             }
             else if (auto* l = dynamic_cast<Label*> (row[i]))
             {
-                smallestFont = jmin (smallestFont, l->getFont().getHeight());
+                smallestFont = jmin (smallestFont, l->getFont().getHeightInPoints());
                 tooNarrow += glyphWidth (l->getFont(), l->getText()) > (float) (l->getWidth() - 10) ? 1 : 0;
             }
             if (i > 0)
@@ -1432,7 +1435,7 @@ int main (int argc, char* argv[])
         overlapping += row.getLast()->getRight() > ed->getWidth() - 8 || row.getFirst()->getX() < 8 ? 1 : 0;
         check (label + ": compare-row buttons narrower than their text", (float) tooNarrow, 0.0f, 0.0f);
         check (label + ": compare-row buttons overlapping or outside the window", (float) overlapping, 0.0f, 0.0f);
-        check1 (label + ": compare-row text at least 15 px (" + String (smallestFont, 1) + ")", smallestFont >= 15.0f);
+        check1 (label + ": compare-row text at least 14 em px (" + String (smallestFont, 1) + ")", smallestFont >= 14.0f);
 
         // knobs: the longest value and the name fit their boxes at the font in use; the group hangs together
         int cut = 0, loose = 0;
@@ -1452,7 +1455,7 @@ int main (int argc, char* argv[])
             const float room = (float) vl.getWidth() - 10.0f - widest;   // the label keeps 5 px each side
             tightest = jmin (tightest, room, (float) nl.getWidth() - 10.0f - glyphWidth (nl.getFont(), nl.getText()));
             cut += room < 0.0f || glyphWidth (nl.getFont(), nl.getText()) > (float) nl.getWidth() - 10.0f ? 1 : 0;
-            cut += vl.getFont().getHeight() < 15.0f || nl.getFont().getHeight() < 15.0f ? 1 : 0;
+            cut += vl.getFont().getHeightInPoints() < 14.0f || nl.getFont().getHeightInPoints() < 14.0f ? 1 : 0;
             loose += k.getSlider().getY() - vl.getBottom() > 8 || nl.getY() - k.getSlider().getBottom() > 8 ? 1 : 0;
             loose += vl.getY() < 0 || nl.getBottom() > k.getHeight() ? 1 : 0;
         }
@@ -1466,12 +1469,12 @@ int main (int argc, char* argv[])
     savePng (*ed, File (prefix + "_sakura_min.png"));
     ed->setSize (1400, 896);
     layoutChecks ("1400 x 896");
-    check1 ("1400 x 896: knob text grows with the window (" + String (hed->getKnob (0).getNameLabel().getFont().getHeight(), 1) + " px)",
-            hed->getKnob (0).getNameLabel().getFont().getHeight() > 18.0f);
+    check1 ("1400 x 896: knob text grows with the window (" + String (hed->getKnob (0).getNameLabel().getFont().getHeightInPoints(), 1) + " em px)",
+            hed->getKnob (0).getNameLabel().getFont().getHeightInPoints() > 16.0f);
     savePng (*ed, File (prefix + "_sakura_large.png"));
     ed->setSize (HanamiAudioProcessorEditor::kMaxWidth, HanamiAudioProcessorEditor::kMaxHeight);
     layoutChecks ("largest window");
-    ed->setSize (920, 596);
+    ed->setSize (usualW, usualH);
 
     // a host preset loaded while the window is open must not leave the saved size out of step with the window
     {
@@ -1509,7 +1512,7 @@ int main (int argc, char* argv[])
         e2.reset (closed->createEditorIfNeeded());
         check ("window size round trip (1300 x 850)", (float) (e2->getWidth() * 10000 + e2->getHeight()), 13000850.0f, 0.0f);
         closeEditor (*closed, e2);
-        ed->setSize (920, 596);
+        ed->setSize (usualW, usualH);
     }
 
     // the picture of the new controls: B selected, Harmonics at 150 %, Listen on Delta
@@ -1555,7 +1558,7 @@ int main (int argc, char* argv[])
 
     closeEditor (*proc, ed);
     ed.reset (proc->createEditorIfNeeded());
-    ed->setSize (920, 596);
+    ed->setSize (usualW, usualH);
     hed = viewOf (ed);
     hed->useManualClockForTesting();
     check1 ("reopened window comes up Dark", hanami::currentTheme() == hanami::ThemeId::Dark && drawnIn (*ed, hanami::ThemeId::Dark));

@@ -1,14 +1,37 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <functional>
+#include <limits>
+#include <utility>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "HanamiLookAndFeel.h"
 #include "PluginProcessor.h"
 
-/** A knob that moves a tenth as far while Shift is held (as the threshold line does); Ctrl / Cmd does the same. */
+/** The right and the middle button of the mouse. JUCE's sliders and buttons take them for the left one; here they do nothing. */
+inline bool isOtherMouseButton (const juce::MouseEvent& e) { return e.mods.isRightButtonDown() || e.mods.isMiddleButtonDown(); }
+
+/** Shift, Ctrl or Cmd is held: a tenth of the way, on the knobs as on the threshold line. */
+inline bool isFine (const juce::MouseEvent& e) { return e.mods.isShiftDown() || e.mods.isCtrlDown() || e.mods.isCommandDown(); }
+
+/** A button that only the left button of the mouse clicks. */
+class ClickButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+    void mouseDown (const juce::MouseEvent& e) override { held = ! isOtherMouseButton (e); if (held) juce::TextButton::mouseDown (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (held) juce::TextButton::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override   { if (std::exchange (held, false)) juce::TextButton::mouseUp (e); }
+
+private:
+    bool held = false;
+};
+
+/** A knob that moves a tenth as far while Shift, Ctrl or Cmd is held (as the threshold line does), and as far as the wheel
+    is turned in however many messages that arrives. */
 class FineSlider : public juce::Slider
 {
 public:
@@ -20,6 +43,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        held = ! isOtherMouseButton (e);
+        if (! held)
+            return;
         downPos = lastPos = fedPos = e.position;
         downProportion = valueToProportionOfLength (getValue());
         juce::Slider::mouseDown (e);
@@ -31,8 +57,10 @@ public:
     // stop is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (! held)
+            return;
         const auto step = e.position - lastPos;
-        const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
+        const bool fine = isFine (e);
         lastPos = e.position;
         if (fine)
         {
@@ -43,16 +71,55 @@ public:
         juce::Slider::mouseDrag (e.withNewPosition (fedPos));
     }
 
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (std::exchange (held, false))
+            juce::Slider::mouseUp (e);
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (! isOtherMouseButton (e))
+            juce::Slider::mouseDoubleClick (e);
+    }
+
+    // juce::Slider moves by one step at least for every message of the wheel. A mouse sends one for a notch, a touchpad or
+    // a wheel without notches dozens of small ones: the knob ran to its end. Here what is less than a step is kept
+    // for the next message, so that the way is the same in however many parts it arrives.
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (held || e.mods.isAnyMouseButtonDown())
+            return;
+        const float delta = (std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? -wheel.deltaX : wheel.deltaY) * (wheel.isReversed ? -1.0f : 1.0f);
+        const bool twice = e.eventTime == wheelTime && std::abs (delta) >= 0.23f;      // a whole notch: Windows sometimes sends it twice
+        wheelTime = e.eventTime;
+        if (twice || delta == 0.0f)
+            return;
+        if (! juce::exactlyEqual (getValue(), wheelValue))                              // moved in another way since
+            wheelPos = valueToProportionOfLength (getValue());
+        wheelPos = juce::jlimit (0.0, 1.0, wheelPos + 0.15 * delta);                    // as far as juce::Slider goes
+        const double value = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelPos));
+        if (! juce::exactlyEqual (value, getValue()))
+        {
+            const ScopedDragNotification drag (*this);
+            setValue (value, juce::sendNotificationSync);
+        }
+        wheelValue = getValue();
+    }
+
 private:
     juce::Point<float> downPos, lastPos, fedPos;     // the mouse (at the press, last), and the position juce::Slider gets
     double downProportion = 0.0;                     // where the knob was at the press
+    bool held = false;
+    juce::Time wheelTime;
+    double wheelPos = 0.0, wheelValue = std::numeric_limits<double>::quiet_NaN();   // where the wheel is (not rounded to a step), and the value it has set last
 };
 
 /** The rows every control of the Simple view shares, so that values, names and captions stand in line. */
 struct SimpleRows
 {
     int value = 0, knob = 0, name = 0, caption = 0;   // heights, from top to bottom
-    float text = 1.0f;                                // size of the text; 1 at the smallest window
+    float text = 1.0f;                                // size of the text; 1 in the smallest window
     int total() const noexcept { return value + knob + name + caption; }
 };
 
@@ -86,15 +153,16 @@ private:
 };
 
 /** Settings (gear) button: opens the menu with theme, UI scale and version. */
-class GearButton : public juce::Button
+class GearButton : public ClickButton
 {
 public:
-    GearButton() : juce::Button ("Settings") {}
+    GearButton() : ClickButton ("Settings") {}
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
 /** Scrolling history: input level (filled), output level (line), gain reduction hanging from the top (with a scale of
-    its own on the right), and the threshold line, which can be dragged. */
+    its own on the right: 24 dB, or 48 or 96 while there is more than that in the picture), and the threshold line,
+    which can be dragged. */
 class GraphView : public juce::Component
 {
 public:
@@ -106,6 +174,7 @@ public:
     void setLook (bool simple, float text);   // Simple: larger text, the traces' names in Korean too; text: grows with the window
     bool onThreshold() const noexcept { return hoverThresh || dragging; }   // the mouse is on the line, or holds it
     bool isHeld() const noexcept { return dragging; }
+    float getGrRange() const noexcept { return grRange; }     // what the scale of the gain reduction goes to
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
@@ -131,24 +200,56 @@ private:
     bool nearThreshold (juce::Point<float>) const;
 
     static constexpr int kHistory = 360;   // 6 s at 60 frames per second
-    static constexpr float kTopDb = 6.0f, kBottomDb = -80.0f, kGrRangeDb = 24.0f;   // level axis = the threshold range
+    static constexpr float kTopDb = 6.0f, kBottomDb = -80.0f;   // level axis = the threshold range
 
     HanamiAudioProcessor& proc;
     juce::RangedAudioParameter* threshP = nullptr;
     std::array<float, kHistory> inH {}, outH {}, grH {};
     int head = 0;
+    float grRange = 24.0f;
     juce::Rectangle<float> plot, threshBox;
     bool hoverThresh = false, dragging = false, bypassed = false, simple = false;
     float textScale = 1.0f;
     float dragDb = 0.0f, dragY = 0.0f;   // the value being dragged (unsnapped) and the last mouse position
 };
 
+/** The highest of the values that came in during the last 1.5 s. */
+class PeakHold
+{
+public:
+    explicit PeakHold (float start) : top (start) {}
+    void push (float v, double nowMs)
+    {
+        while (n > 0 && at (n - 1).value <= v)          // what is older and not higher can never be the highest again
+            --n;
+        if (n == kSize)                                 // (not at 60 updates a second)
+            dropFirst();
+        at (n++) = { v, nowMs };
+        while (at (0).ms < nowMs - 1500.0)
+            dropFirst();
+        top = at (0).value;
+    }
+    float get() const noexcept { return top; }
+
+private:
+    struct Entry { float value = 0.0f; double ms = 0.0; };
+    static constexpr int kSize = 256;
+    Entry& at (int i) { return entries[(size_t) ((first + i) % kSize)]; }
+    void dropFirst() { first = (first + 1) % kSize; --n; }
+
+    std::array<Entry, kSize> entries;                   // falling values, the oldest and highest first
+    int first = 0, n = 0;
+    float top;
+};
+
 /** IN (L/R), GR, OUT (L/R) meters. The number above each is the highest value of the last 1.5 s, and so is the thin
-    mark on the bar; the gain reduction is shown as a number here only, in the largest type of the display. */
+    mark on the bar; the gain reduction is shown as a number here only, in the largest type of the display. Its bar has
+    the scale of the graph's curve. */
 class MeterView : public juce::Component
 {
 public:
     void setValues (const float* inDb, const float* outDb, float grDb, bool stereo, float dtSeconds, double nowMs);
+    void setGrRange (float dB) { grRange = dB; }        // before setValues()
     void setBypassed (bool);
     void setLook (bool simple, float text);   // Simple: the gain reduction as a headline over the bars
     void paint (juce::Graphics&) override;
@@ -156,12 +257,12 @@ public:
     float getGr() const noexcept { return gr; }
     float testGr() const noexcept { return gr; }
     juce::Rectangle<float> testBar (int col) const { return bars[col]; }   // IN left, GR, OUT left, as painted last
-    float testHold (int col) const noexcept { return col == 0 ? inHold : col == 1 ? grHold : outHold; }
+    float testHold (int col) const noexcept { return col == 0 ? inHold.get() : col == 1 ? grHold.get() : outHold.get(); }
 
 private:
     float in[2] { -100.0f, -100.0f }, out[2] { -100.0f, -100.0f }, gr = 0.0f;
-    float inHold = -100.0f, outHold = -100.0f, grHold = 0.0f;
-    double holdUntil[3] {};
+    PeakHold inHold { -100.0f }, outHold { -100.0f }, grHold { 0.0f };
+    float grRange = 24.0f;
     juce::Rectangle<float> bars[3];
     bool stereo = true, bypassed = false, simple = false;
     float textScale = 1.0f;
@@ -252,22 +353,22 @@ private:
     juce::SharedResourcePointer<hanami::ThemeManager> theme;
 
     GearButton gearButton;
-    juce::TextButton simpleButton { "Simple" }, fullButton { "Full" };   // the two halves of the view switch
+    ClickButton simpleButton { "Simple" }, fullButton { "Full" };        // the two halves of the view switch
     hanami::ViewId shown = hanami::ViewId::Simple;
-    juce::TextButton listenMark;                                // Simple: lit while Listen is not Off
+    ClickButton listenMark;                                     // Simple: lit while Listen is not Off
     HanamiKnob threshKnob, kneeKnob, attackKnob, releaseKnob, harmKnob, mixKnob, gainKnob;
     std::array<HanamiKnob*, 7> knobs { &threshKnob, &kneeKnob, &attackKnob, &releaseKnob, &harmKnob, &mixKnob, &gainKnob };
 
     // compare row, under the header
-    juce::TextButton slotButtons[2], copyButton, undoButton { "Undo" }, redoButton { "Redo" };
+    ClickButton slotButtons[2], copyButton, undoButton { "Undo" }, redoButton { "Redo" };
     juce::Label listenLabel;
-    juce::TextButton listenButtons[3];
-    juce::TextButton bypassButton { "Bypass" };
+    ClickButton listenButtons[3];
+    ClickButton bypassButton { "Bypass" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     juce::Rectangle<int> compareArea;
-    juce::TextButton ratioButtons[hanami::kNumRatios];
+    ClickButton ratioButtons[hanami::kNumRatios];
     juce::Label ratioLabel, ratioCaption;
-    juce::TextButton autoGainButton { "Auto Gain" };
+    ClickButton autoGainButton { "Auto Gain" };
     juce::Label autoGainValue, autoGainLabel, autoGainCaption;  // the label and the captions: Simple only
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoGainAttachment;
 
@@ -279,6 +380,7 @@ private:
     float lastScale = 1.0f;
     int ticks = 0;
     double lastUpdateMs = 0.0, lastFreshMs = 0.0;
+    double patienceMs = 250.0;                                  // how long the displays wait for the next audio before they fall
     juce::uint32 lastBlocks = 0;
     float lastIn = -120.0f, lastOut = -120.0f, lastGr = 0.0f;   // repeated on the graph between audio bursts
 
@@ -286,7 +388,8 @@ private:
 };
 
 /** The plug-in window: holds the view and scales it. The window size is kept in unscaled pixels, so a project opens at
-    its size whatever the scale. */
+    its size whatever the scale. On a screen that is too small for it the window opens smaller, and at a smaller scale if even
+    the smallest window does not fit; the project's size and the chosen scale stay what they are. */
 class HanamiAudioProcessorEditor : public juce::AudioProcessorEditor
 {
 public:
@@ -296,17 +399,22 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     MainView& getView() noexcept { return view; }
+    /** The part of the screen a window may use. The tests give one: what the machine has does not matter to them. */
+    static void setWorkAreaForTesting (juce::Rectangle<int>);
 
-    static constexpr int kMinWidth = 820, kMinHeight = 556, kMaxWidth = 1600, kMaxHeight = 1036;   // at 100 %
+    static constexpr int kMinWidth = 900, kMinHeight = 596, kMaxWidth = 1600, kMaxHeight = 1036;   // at 100 %
 
 private:
     void applyScale (float);
+    juce::Rectangle<int> workArea() const;
 
     HanamiAudioProcessor& proc;
     juce::SharedResourcePointer<hanami::ThemeManager> theme;   // before lnf: loads the saved theme first
     hanami::HanamiLookAndFeel lnf;
     MainView view;
-    float scale = 1.0f;
+    float scale = 1.0f;                 // in use: the chosen one, or less on a small screen
+    juce::Point<int> given;             // the size the window has got from this class, in real pixels
+    bool placing = true;                // it is getting it just now: nothing the user has chosen
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HanamiAudioProcessorEditor)
 };
