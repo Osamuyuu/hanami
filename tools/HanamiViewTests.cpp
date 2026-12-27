@@ -1257,8 +1257,8 @@ void testLook()
 
     // Letters and digits stand in the middle of a line, on a Mac too, whose font has them higher in it. (Here Arial stands in for that font.)
     {
-        // the middle of what is drawn of "H0" under the middle of its box, in em
-        auto belowMiddle = [] (const Font& f)
+        // the middle of what is drawn of "H0" under the middle of its box, in em (lift: by how much the letters stand over the baseline)
+        auto belowMiddle = [] (const Font& f, float lift = 0.0f)
         {
             Image im (Image::RGB, 300, 200, true, SoftwareImageType());
             {
@@ -1266,6 +1266,7 @@ void testLook()
                 g.fillAll (Colours::white);
                 g.setColour (Colours::black);
                 g.setFont (f);
+                g.addTransform (AffineTransform::translation (0.0f, -lift * f.getHeightInPoints()));
                 g.drawText ("H0", 0, 0, 300, 200, Justification::centred, false);
             }
             int top = 200, bottom = 0;
@@ -1281,12 +1282,19 @@ void testLook()
         for (const bool bold : { false, true })
         {
             const auto options = FontOptions ("Arial", 100.0f, bold ? Font::bold : Font::plain);
-            const Font raw (options), centred (hanami::withCapitalsCentred (options)), own = hanami::uiFont (100.0f, bold);
+            const auto capital = hanami::capitalOf (options);
+            const Font raw (options), centred (hanami::withCapitalsCentred (options, capital)), own = hanami::uiFont (100.0f, bold);
             const float a = belowMiddle (raw), b = belowMiddle (centred), c = belowMiddle (own);
             expect (String (bold ? "bold" : "plain") + ": capitals and digits under the middle of the line by " + String (c, 3) + " em, another font's by " + String (a, 3) + ", centred "
                         + String (b, 3) + " (height " + String (centred.getHeightInPoints() - raw.getHeightInPoints(), 3) + ", width " + String (hanami::textWidth (centred, "HANAMI") - hanami::textWidth (raw, "HANAMI"), 3) + ")",
                     std::abs (c - 0.067f) < 0.02f && a < 0.03f && std::abs (b - c) < 0.02f && std::abs (centred.getHeightInPoints() - raw.getHeightInPoints()) < 0.01f
                         && std::abs (centred.getHeight() - raw.getHeight()) < 0.01f && std::abs (hanami::textWidth (centred, "HANAMI") - hanami::textWidth (raw, "HANAMI")) < 0.1f);
+            // the capitals of the Mac's font (Apple SD Gothic Neo) stand about 0.04 em over the baseline
+            for (const float lift : { 0.04f, -0.04f })
+            {
+                const float d = belowMiddle (Font (hanami::withCapitalsCentred (options, capital.translated (0.0f, -lift))), lift);
+                expect ("  ... capitals that stand " + String (lift, 2) + " em over the baseline end at the same place: " + String (d, 3), std::abs (d - b) < 0.012f);
+            }
         }
     }
 
